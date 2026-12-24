@@ -465,6 +465,7 @@ tbody tr:hover{background:var(--navy-pale-2);}
 
     <!-- ---- WEIGHTS SETTINGS VIEW (manager) ---- -->
     <div class="view" id="view-weights">
+      <div id="targetsHolder"></div>
       <div class="section-card">
         <h3>شاخص‌ رتبه‌بندی — وزن شاخص‌ها</h3>
         <p class="small-note">مجموع وزن‌ها باید دقیقاً برابر ۱۰۰٪ باشد. امتیاز نهایی هر کارمند از مجموع (امتیاز استاندارد هر شاخص × وزن آن) به‌دست می‌آید.</p>
@@ -491,7 +492,7 @@ tbody tr:hover{background:var(--navy-pale-2);}
       <div id="regionsFiltersHolder"></div>
       <div class="section-card">
         <h3>رتبه‌بندی نواحی</h3>
-        <p class="small-note">امتیاز هر ناحیه از میانگین سه شاخص (مبلغ بازاریابی، تعداد تراکنش، تعداد بازاریابی) نسبت به هدف به‌دست می‌آید، سپس در ضریب پراکندگی و ضریب تعداد کارکنان آن ناحیه ضرب می‌شود.</p>
+        <p class="small-note">امتیاز هر ناحیه = میانگین درصد تحقق سه شاخص (تعداد بازاریابی، مبلغ، تعداد تراکنش) نسبت به اهدافی که مدیر سایت برای پشتیبان‌ها وارد کرده است.</p>
         <div id="regionsTableHolder"></div>
       </div>
       <div class="section-card">
@@ -879,6 +880,8 @@ let records = [];       // normalized records from excel
 let pmRecords = [];     // separate PM dataset, uploaded independently by the site admin
 let dailyPerfRecords = []; // daily performance log entries, one per (employee, date)
 let pendingTasks = [];     // "کارهای در انتظار" workflow items
+let targetsMarketing = [];       // [{employee, month(نام ماه), count, amount, tx}] entered by site manager
+let targetsGeneral = [];         // [{employee, month("1405-08"), dev, tx, amt, tp, ap, at, inact}]
 let generalInfo = [];            // manual monthly general info per employee
 let switchRecords = [];           // raw switch-transaction log rows, accumulated day by day
 let attendanceCaseDecisions = []; // manager decisions on ">30min gap" cases (حضور روزانه)
@@ -995,6 +998,8 @@ async function loadAll(){
   attendanceCaseDecisions = await supaGetAppData("attendance_case_decisions", []);
   checkInOutDecisions = await supaGetAppData("checkinout_decisions", []);
   generalInfo = await supaGetAppData("general_info", []);
+  targetsMarketing = await supaGetAppData("targets_marketing", []);
+  targetsGeneral = await supaGetAppData("targets_general", []);
   weights = await supaGetAppData("weights", DEFAULT_WEIGHTS);
   messages = await supaGetMessages();
 }
@@ -1027,7 +1032,7 @@ function stopAutoRefresh(){
 async function checkForUpdates(){
   if(!currentUser) return;
   try{
-    const [newRecords, newPmRecords, newDailyPerf, newTasks, newSwitch, newAttCases, newCio, newWeights, newMessages, newGi] = await Promise.all([
+    const [newRecords, newPmRecords, newDailyPerf, newTasks, newSwitch, newAttCases, newCio, newWeights, newMessages, newGi, newTM, newTG] = await Promise.all([
       supaGetAppData("performance_records", records),
       supaGetAppData("pm_records", pmRecords),
       supaGetAppData("daily_perf_records", dailyPerfRecords),
@@ -1038,6 +1043,8 @@ async function checkForUpdates(){
       supaGetAppData("weights", weights),
       supaGetMessages(),
       supaGetAppData("general_info", generalInfo),
+      supaGetAppData("targets_marketing", targetsMarketing),
+      supaGetAppData("targets_general", targetsGeneral),
     ]);
     const changed =
       JSON.stringify(newRecords) !== JSON.stringify(records) ||
@@ -1049,11 +1056,13 @@ async function checkForUpdates(){
       JSON.stringify(newCio) !== JSON.stringify(checkInOutDecisions) ||
       JSON.stringify(newWeights) !== JSON.stringify(weights) ||
       JSON.stringify(newMessages) !== JSON.stringify(messages) ||
-      JSON.stringify(newGi) !== JSON.stringify(generalInfo);
+      JSON.stringify(newGi) !== JSON.stringify(generalInfo) ||
+      JSON.stringify(newTM) !== JSON.stringify(targetsMarketing) ||
+      JSON.stringify(newTG) !== JSON.stringify(targetsGeneral);
     if(changed){
       records = newRecords; pmRecords = newPmRecords; dailyPerfRecords = newDailyPerf; pendingTasks = newTasks;
       switchRecords = newSwitch; attendanceCaseDecisions = newAttCases; checkInOutDecisions = newCio;
-      weights = newWeights; messages = newMessages; generalInfo = newGi;
+      weights = newWeights; messages = newMessages; generalInfo = newGi; targetsMarketing = newTM; targetsGeneral = newTG;
       refreshCurrentView();
       flashUpdateNotice();
     }
@@ -1478,10 +1487,61 @@ function installedOnly(recs){ return recs; } // no hardcoded status — the وض
 function uniqueKey(r){ return r.recordId || r.store; } // شناسه column is near-100% unique; store names can legitimately repeat across different terminals
 function calcRatios(amount, transactions, count){
   return {
-    TP: count ? transactions/count : 0,       // تعداد تراکنش ÷ تعداد بازاریابی
-    AP: count ? amount/count : 0,             // مبلغ تراکنش ÷ تعداد بازاریابی
-    AT: transactions ? amount/transactions : 0, // مبلغ تراکنش ÷ تعداد تراکنش
+    TP: count ? Math.round(transactions/count) : 0,       // تعداد تراکنش ÷ تعداد بازاریابی (rounded, no decimals)
+    AP: count ? Math.round(amount/count) : 0,             // مبلغ تراکنش ÷ تعداد بازاریابی
+    AT: transactions ? Math.round(amount/transactions) : 0, // مبلغ تراکنش ÷ تعداد تراکنش
   };
+}
+
+
+/* ---- targets (set by the site manager in the upload tab) ---- */
+function marketingScopeSets(){
+  const f = getFilters(activeFilterTabId);
+  const present = (cond,key)=> new Set(records.filter(cond).map(r=>r[key]).filter(Boolean));
+  return {
+    count: f.months.size ? new Set(f.months) : present(()=>true,"installMonth"),
+    amount: f.outputMonthsAmount.size ? new Set(f.outputMonthsAmount) : present(r=>r.amount,"activityMonth"),
+    tx: f.outputMonthsTx.size ? new Set(f.outputMonthsTx) : present(r=>r.transactions,"activityMonth"),
+  };
+}
+function marketingScopeSetsAll(){
+  const present = (cond,key)=> new Set(records.filter(cond).map(r=>r[key]).filter(Boolean));
+  return {count:present(()=>true,"installMonth"), amount:present(r=>r.amount,"activityMonth"), tx:present(r=>r.transactions,"activityMonth")};
+}
+function marketingTargetFor(names, scopes){
+  const t = {count:0, amount:0, tx:0, has:false};
+  targetsMarketing.forEach(x=>{
+    if(!names.includes(x.employee)) return;
+    if(scopes.count.has(x.month)){ t.count += Number(x.count)||0; t.has = true; }
+    if(scopes.amount.has(x.month)){ t.amount += Number(x.amount)||0; t.has = true; }
+    if(scopes.tx.has(x.month)){ t.tx += Number(x.tx)||0; t.has = true; }
+  });
+  return t;
+}
+function pctOfTarget(actual, target){ return target>0 ? actual/target*100 : null; }
+// Target-aware scorecard: actual, target, difference (green if reached, red if not)
+function tgtCardHtml(o){
+  const {label, actual, target, fmt, color, inverse} = o;
+  const f = fmt || (v=>Math.round(v).toLocaleString("fa-IR"));
+  const has = target!==null && target!==undefined && target>0;
+  const diff = has ? actual-target : 0;
+  const ok = has ? (inverse ? actual<=target : actual>=target) : true;
+  const pct = has ? (inverse ? (actual>0 ? target/actual*100 : 100) : actual/target*100) : null;
+  const barW = has ? Math.min(100, Math.max(2, pct)) : 0;
+  return `<div style="background:#fff;border:1px solid var(--border);border-top:4px solid ${color||"#1e3a5f"};border-radius:14px;padding:14px 16px;box-shadow:0 4px 14px rgba(30,58,95,.07);">
+    <div style="font-size:12px;color:var(--muted);font-weight:700;margin-bottom:6px;">${label}</div>
+    <div style="font-size:24px;font-weight:800;color:${color||"#1e3a5f"};line-height:1.25;">${f(actual)}</div>
+    ${has ? `<div style="font-size:12px;color:var(--muted);margin-top:6px;">هدف: <b style="color:var(--ink);">${f(target)}</b></div>
+    <div style="height:8px;background:#eef2f6;border-radius:6px;overflow:hidden;margin:8px 0 6px;"><div style="height:100%;width:${barW}%;background:${ok?"#2e7d5b":"#c0392b"};"></div></div>
+    <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:800;color:${ok?"#2e7d5b":"#c0392b"};"><span>${Math.round(pct).toLocaleString("fa-IR")}٪ تحقق</span><span>${inverse ? (diff<=0 ? "کمتر از هدف " : "بیشتر از هدف ") : (diff>=0 ? "مازاد " : "کسری ")}${f(Math.abs(diff))}</span></div>`
+    : `<div style="font-size:11.5px;color:var(--muted);margin-top:8px;">هدف ثبت نشده</div>`}
+  </div>`;
+}
+// coloured "%" chip used next to numbers in tables
+function pctChipHtml(p){
+  if(p===null||p===undefined) return "";
+  const c = p>=100 ? "#2e7d5b" : p>=70 ? "#d9a21b" : "#c0392b";
+  return ` <span style="font-size:11px;font-weight:800;color:${c};white-space:nowrap;">(${Math.round(p).toLocaleString("fa-IR")}٪ هدف)</span>`;
 }
 
 function computeKpis(recs){
@@ -1496,6 +1556,13 @@ function fmtNum(n){ return Number(n||0).toLocaleString("fa-IR"); }
 function fmtMoney(n){ return Number(n||0).toLocaleString("fa-IR") + " ریال"; }
 
 /* ================= SELF-CONTAINED CHART ENGINE (no external library / CDN) ================= */
+const EMP_COLORS = ["#1e6fd9","#e03131","#2f9e44","#f08c00","#7048e8","#0c8599","#d6336c","#5c940d","#9c36b5","#e8590c","#364fc7","#087f5b","#a61e4d","#495057","#c2255c","#1098ad","#6741d9","#e67700"];
+const REGION_COLORS = {"ناحیه ۱":"#0b7285","ناحیه ۲":"#d9480f","ناحیه ۳":"#5f3dc4"};
+function fixedColorFor(label){
+  const i = EMPLOYEES.findIndex(e=>e.name===label);
+  if(i>=0) return EMP_COLORS[i%EMP_COLORS.length];
+  return REGION_COLORS[label] || null;
+}
 const CHART_PALETTE = ["#1e3a5f","#4472a8","#c9a227","#2e7d5b","#c0392b","#7a5c96","#b8860b","#8fb3d9","#5c6b7a","#a5652f"];
 function chartBars(containerId, items, opts={}){
   const el = document.getElementById(containerId);
@@ -1521,7 +1588,7 @@ function chartPie(containerId, items, opts={}){
   const total = items.reduce((s,i)=>s+i.value,0) || 1;
   let acc = 0;
   const stops = items.map((it,i)=>{
-    const color = it.color || CHART_PALETTE[i % CHART_PALETTE.length];
+    const color = it.color || fixedColorFor(it.label) || CHART_PALETTE[i % CHART_PALETTE.length];
     const start = acc/total*360; acc += it.value; const end = acc/total*360;
     return `${color} ${start}deg ${end}deg`;
   }).join(", ");
@@ -1530,7 +1597,7 @@ function chartPie(containerId, items, opts={}){
       <div style="width:150px;height:150px;border-radius:50%;background:conic-gradient(${stops});flex:none;"></div>
       <div style="flex:1;min-width:160px;">
         ${items.map((it,i)=>{
-          const color = it.color || CHART_PALETTE[i % CHART_PALETTE.length];
+          const color = it.color || fixedColorFor(it.label) || CHART_PALETTE[i % CHART_PALETTE.length];
           return `<div style="display:flex;align-items:center;gap:8px;margin-bottom:7px;font-size:12.5px;">
             <span style="width:12px;height:12px;border-radius:3px;background:${color};flex:none;"></span>
             <span style="flex:1;">${it.label}</span>
@@ -1566,15 +1633,15 @@ function chartLine(containerId, labels, series, opts={}){
     svg += `<text x="${xPos(i)}" y="${H-8}" font-size="10" fill="#5c6b7a" text-anchor="middle">${lab}</text>`;
   });
   series.forEach((s,si)=>{
-    const color = s.color || CHART_PALETTE[si % CHART_PALETTE.length];
+    const color = fixedColorFor(s.name) || s.color || CHART_PALETTE[si % CHART_PALETTE.length];
     const pts = s.values.map((v,i)=>`${xPos(i)},${yPos(v)}`).join(" ");
-    svg += `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2.5"/>`;
-    s.values.forEach((v,i)=> svg += `<circle cx="${xPos(i)}" cy="${yPos(v)}" r="3" fill="${color}"/>`);
+    svg += `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="${s.dash?3:2.5}"${s.dash?` stroke-dasharray="8 5"`:""}/>`;
+    if(!s.dash) s.values.forEach((v,i)=> svg += `<circle cx="${xPos(i)}" cy="${yPos(v)}" r="3" fill="${color}"/>`);
   });
   svg += `</svg>`;
   if(series.length>1){
     svg += `<div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px;">` + series.map((s,si)=>{
-      const color = s.color || CHART_PALETTE[si % CHART_PALETTE.length];
+      const color = fixedColorFor(s.name) || s.color || CHART_PALETTE[si % CHART_PALETTE.length];
       return `<span style="font-size:12px;display:flex;align-items:center;gap:6px;"><span style="width:10px;height:10px;border-radius:3px;background:${color};display:inline-block;"></span>${s.name}</span>`;
     }).join("") + `</div>`;
   }
@@ -1626,8 +1693,10 @@ function employeeStatsList(recs){
       if(isBlockedVal(r.blockedStatus)) byEmp[e].gprsBlocked++;
     }
   });
+  const _scopes = marketingScopeSets();
   return Object.values(byEmp).map(e=>({
     employee:e.employee, region:e.region, count:e.count.size, amount:e.amount, transactions:e.transactions,
+    tgt: marketingTargetFor([e.employee], _scopes),
     gprsBlockedPct: e.gprsTotal ? (e.gprsBlocked/e.gprsTotal*100) : 0,
     gprsScore: e.gprsTotal ? (e.gprsBlocked/e.gprsTotal*100) : 0, // higher blocked % = better, per policy
     ...calcRatios(e.amount, e.transactions, e.count.size),
@@ -1659,61 +1728,25 @@ function groupByField(recs, field){
   return Object.values(map).map(g=>({...g, ...calcRatios(g.amount, g.transactions, g.storeCount)})).sort((a,b)=>b.amount-a.amount);
 }
 
-/* ---- region ranking ---- */
-const REGION_COEFFICIENTS = {
-  "ناحیه ۱": {dispersion:1,   staff:1},
-  "ناحیه ۲": {dispersion:1.1, staff:1},
-  "ناحیه ۳": {dispersion:1.2, staff:1.1},
-};
-// amount target is in Rial (excel output is Rial — one more zero than the Toman figure originally given)
-const REGION_TARGET_PER_EMP = { count:40, amount:100000000000, transactions:10000 }; // per employee, per month
+/* ---- region ranking (targets = sum of the employees' entered targets) ---- */
 function computeRegionRanking(recs){
   const inst = installedOnly(recs);
-  const countMonths = monthsInScopeForCount();
-  const outputMonthsA = monthsInScopeForOutputAmount();
-  const outputMonthsT = monthsInScopeForOutputTx();
+  const scopes = marketingScopeSets();
   const list = Object.keys(REGIONS).map(rname=>{
     const regionRecs = inst.filter(r=>regionOfEmployee(r.employee)===rname);
     const amount = regionRecs.filter(passesOutputMonthForAmount).reduce((s,r)=>s+(Number(r.amount)||0),0);
     const transactions = regionRecs.filter(passesOutputMonthForTx).reduce((s,r)=>s+(Number(r.transactions)||0),0);
     const count = new Set(regionRecs.map(uniqueKey)).size;
-    const employeeCount = REGIONS[rname].members.length;
-    const coef = REGION_COEFFICIENTS[rname];
-    const factor = coef.dispersion * coef.staff;
-
-    // Target itself is NOT adjusted by the coefficient — it's a plain per-employee monthly quota.
-    const targetAmount = employeeCount * REGION_TARGET_PER_EMP.amount * outputMonthsA;
-    const targetTransactions = employeeCount * REGION_TARGET_PER_EMP.transactions * outputMonthsT;
-    const targetCount = employeeCount * REGION_TARGET_PER_EMP.count * countMonths;
-
-    // Without coefficient: real achieved numbers straight against target.
-    const achAmountRaw = targetAmount ? (amount/targetAmount*100) : 0;
-    const achTransactionsRaw = targetTransactions ? (transactions/targetTransactions*100) : 0;
-    const achCountRaw = targetCount ? (count/targetCount*100) : 0;
-    const scoreRaw = Math.round(((achAmountRaw+achTransactionsRaw+achCountRaw)/3)*10)/10;
-
-    // With coefficient: coefficient is applied to the real achieved numbers at the end, then compared
-    // to the same (unadjusted) target — this is the official score that drives ranking.
-    const achAmountAdj = targetAmount ? ((amount*factor)/targetAmount*100) : 0;
-    const achTransactionsAdj = targetTransactions ? ((transactions*factor)/targetTransactions*100) : 0;
-    const achCountAdj = targetCount ? ((count*factor)/targetCount*100) : 0;
-    const scoreAdj = Math.round(((achAmountAdj+achTransactionsAdj+achCountAdj)/3)*10)/10;
-
-    return {
-      region:rname, manager:REGIONS[rname].manager, employeeCount,
-      amount, transactions, count,
-      targetAmount, targetTransactions, targetCount,
-      achAmountRaw, achTransactionsRaw, achCountRaw, scoreRaw,
-      achAmountAdj, achTransactionsAdj, achCountAdj, scoreAdj,
-      dispersionCoef: coef.dispersion, staffCoef: coef.staff,
-      finalScore: scoreAdj, // official ranking/score uses the with-coefficient version
-      ...calcRatios(amount, transactions, count),
-    };
+    const members = REGIONS[rname].members;
+    const tg = marketingTargetFor(members, scopes);
+    const achCount = pctOfTarget(count, tg.count), achAmount = pctOfTarget(amount, tg.amount), achTx = pctOfTarget(transactions, tg.tx);
+    const parts = [achCount,achAmount,achTx].filter(x=>x!==null);
+    const score = parts.length ? parts.reduce((a,b)=>a+b,0)/parts.length : null;
+    return {region:rname, manager:REGIONS[rname].manager, employeeCount:members.length, amount, transactions, count, target:tg,
+      achCount, achAmount, achTx, score, finalScore: score===null ? 0 : score, ...calcRatios(amount, transactions, count)};
   });
-  list.sort((a,b)=>b.finalScore-a.finalScore);
+  list.sort((a,b)=> (b.score===null?-1:b.score)-(a.score===null?-1:a.score) || b.amount-a.amount);
   list.forEach((r,i)=> r.rank = i+1);
-  const rawSorted = list.slice().sort((a,b)=>b.scoreRaw-a.scoreRaw);
-  rawSorted.forEach((r,i)=> r.rankRaw = i+1); // reference-only rank, doesn't affect row order
   return list;
 }
 
@@ -1755,14 +1788,18 @@ function renderManagerDashboard(){
   }
 
   const ratios = calcRatios(totalAmount, totalTx, totalCount);
+  const mf = getFilters("dashboard");
+  const scopeNames = EMPLOYEES.map(e=>e.name).filter(n=>(!mf.employees.size||mf.employees.has(n)) && (!mf.regions.size||mf.regions.has(regionOfEmployee(n))));
+  const tg = marketingTargetFor(scopeNames, marketingScopeSets());
+  kpiHolder.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;";
   kpiHolder.innerHTML = `
-    <div class="kpi-card"><div class="label">تعداد بازاریابی (نصب‌شده)</div><div class="value">${fmtNum(totalCount)}</div></div>
-    <div class="kpi-card"><div class="label">سرجمع مبلغ بازاریابی</div><div class="value">${fmtMoney(totalAmount)}</div></div>
-    <div class="kpi-card"><div class="label">سرجمع تعداد تراکنش</div><div class="value">${fmtNum(totalTx)}</div></div>
-    <div class="kpi-card"><div class="label">تعداد کارمندان فعال</div><div class="value">${fmtNum(new Set(installedOnly(filtered).map(r=>r.employee)).size)}</div></div>
-    <div class="kpi-card"><div class="label">TP (تراکنش ÷ بازاریابی)</div><div class="value">${ratios.TP.toFixed(2)}</div></div>
-    <div class="kpi-card"><div class="label">AP (مبلغ ÷ بازاریابی)</div><div class="value" style="font-size:16px;">${fmtMoney(ratios.AP)}</div></div>
-    <div class="kpi-card"><div class="label">AT (مبلغ ÷ تراکنش)</div><div class="value" style="font-size:16px;">${fmtMoney(ratios.AT)}</div></div>
+    ${tgtCardHtml({label:"تعداد کارتخوان بازاریابی‌شده", actual:totalCount, target:tg.count, color:"#2f6fb5"})}
+    ${tgtCardHtml({label:"سرجمع مبلغ بازاریابی (ریال)", actual:totalAmount, target:tg.amount, color:"#2e8b57"})}
+    ${tgtCardHtml({label:"سرجمع تعداد تراکنش", actual:totalTx, target:tg.tx, color:"#7a4fb0"})}
+    ${tgtCardHtml({label:"تعداد کارمندان فعال", actual:new Set(installedOnly(filtered).map(r=>r.employee)).size, target:null, color:"#1e3a5f"})}
+    ${tgtCardHtml({label:"TP (تراکنش ÷ بازاریابی)", actual:ratios.TP, target:null, color:"#c9731a"})}
+    ${tgtCardHtml({label:"AP (مبلغ ÷ بازاریابی)", actual:ratios.AP, target:null, color:"#0c8599"})}
+    ${tgtCardHtml({label:"AT (مبلغ ÷ تراکنش)", actual:ratios.AT, target:null, color:"#a61e4d"})}
   `;
 
   // channel chart
@@ -1783,7 +1820,9 @@ function renderManagerDashboard(){
     const recsInRegion = filtered.filter(r=>regionOfEmployee(r.employee)===rname);
     const k = computeKpis(recsInRegion);
     const rr = calcRatios(k.totalAmount, k.totalTx, k.totalCount);
-    return `<tr><td>${rname}</td><td>${REGIONS[rname].manager}</td><td>${fmtNum(k.totalCount)}</td><td>${fmtMoney(k.totalAmount)}</td><td>${fmtNum(k.totalTx)}</td><td>${rr.TP.toFixed(2)}</td><td>${fmtMoney(rr.AP)}</td><td>${fmtMoney(rr.AT)}</td></tr>`;
+    const rtg = marketingTargetFor(REGIONS[rname].members.filter(n=>scopeNames.includes(n)), marketingScopeSets());
+    const tcell = (act, t, f)=> `${f(act)}${t>0 ? `<div style="font-size:11px;color:var(--muted);">هدف: ${f(t)}${pctChipHtml(pctOfTarget(act,t))}</div><div style="font-size:11px;font-weight:800;color:${act>=t?"#2e7d5b":"#c0392b"};">${act>=t?"مازاد":"کسری"} ${f(Math.abs(act-t))}</div>` : ""}`;
+    return `<tr><td>${rname}</td><td>${REGIONS[rname].manager}</td><td>${tcell(k.totalCount, rtg.count, fmtNum)}</td><td>${tcell(k.totalAmount, rtg.amount, fmtMoney)}</td><td>${tcell(k.totalTx, rtg.tx, fmtNum)}</td><td>${fmtNum(rr.TP)}</td><td>${fmtMoney(rr.AP)}</td><td>${fmtMoney(rr.AT)}</td></tr>`;
   }).join("");
   document.getElementById("regionTableHolder").innerHTML = `
     <table><thead><tr><th>ناحیه</th><th>مسئول ناحیه</th><th>تعداد بازاریابی</th><th>مبلغ بازاریابی</th><th>تعداد تراکنش</th><th>TP</th><th>AP</th><th>AT</th></tr></thead>
@@ -1800,7 +1839,7 @@ const RANK_INDICATORS = [
   {key:"count", label:"تعداد بازاریابی", fmt:fmtNum},
   {key:"transactions", label:"تعداد تراکنش", fmt:fmtNum},
   {key:"gprsBlockedPct", label:"درصد مسدودی", fmt:v=>v.toFixed(1)+"٪"},
-  {key:"TP", label:"TP (تراکنش ÷ بازاریابی)", fmt:v=>v.toFixed(2), noPie:true},
+  {key:"TP", label:"TP (تراکنش ÷ بازاریابی)", fmt:v=>fmtNum(v), noPie:true},
   {key:"AP", label:"AP (مبلغ ÷ بازاریابی)", fmt:fmtMoney, noPie:true},
   {key:"AT", label:"AT (مبلغ ÷ تراکنش)", fmt:fmtMoney, noPie:true},
 ];
@@ -1840,11 +1879,11 @@ function rankingTableHtml(ranking){
       <td><span class="rank-badge ${badgeClass}">${e.rank}</span></td>
       <td>${e.employee}</td>
       <td>${e.region}</td>
-      <td>${fmtNum(e.count)}</td>
-      <td>${fmtMoney(e.amount)}</td>
-      <td>${fmtNum(e.transactions)}</td>
+      <td>${fmtNum(e.count)}${pctChipHtml(pctOfTarget(e.count, e.tgt&&e.tgt.count))}</td>
+      <td>${fmtMoney(e.amount)}${pctChipHtml(pctOfTarget(e.amount, e.tgt&&e.tgt.amount))}</td>
+      <td>${fmtNum(e.transactions)}${pctChipHtml(pctOfTarget(e.transactions, e.tgt&&e.tgt.tx))}</td>
       <td>${e.gprsBlockedPct.toFixed(1)}٪</td>
-      <td>${e.TP.toFixed(2)}</td>
+      <td>${fmtNum(e.TP)}</td>
       <td>${fmtMoney(e.AP)}</td>
       <td>${fmtMoney(e.AT)}</td>
       <td><strong>${e.finalScore}</strong> / 100</td>
@@ -1869,14 +1908,17 @@ function renderMyDashboard(){
   }
 
   const myGprs = computeGprsStatus(myFiltered);
-  document.getElementById("myKpis").innerHTML = `
-    <div class="kpi-card"><div class="label">تعداد بازاریابی من</div><div class="value">${fmtNum(totalCount)}</div></div>
-    <div class="kpi-card"><div class="label">مبلغ بازاریابی من</div><div class="value">${fmtMoney(totalAmount)}</div></div>
-    <div class="kpi-card"><div class="label">تعداد تراکنش من</div><div class="value">${fmtNum(totalTx)}</div></div>
-    <div class="kpi-card"><div class="label">درصد مسدودی</div><div class="value">${myGprs.pct.toFixed(1)}٪</div></div>
-    <div class="kpi-card"><div class="label">TP (تراکنش ÷ بازاریابی)</div><div class="value">${myRatios.TP.toFixed(2)}</div></div>
-    <div class="kpi-card"><div class="label">AP (مبلغ ÷ بازاریابی)</div><div class="value" style="font-size:16px;">${fmtMoney(myRatios.AP)}</div></div>
-    <div class="kpi-card"><div class="label">AT (مبلغ ÷ تراکنش)</div><div class="value" style="font-size:16px;">${fmtMoney(myRatios.AT)}</div></div>
+  const myTg = marketingTargetFor([currentUser.name], marketingScopeSets());
+  const myK = document.getElementById("myKpis");
+  myK.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;";
+  myK.innerHTML = `
+    ${tgtCardHtml({label:"تعداد کارتخوان بازاریابی‌شده من", actual:totalCount, target:myTg.count, color:"#2f6fb5"})}
+    ${tgtCardHtml({label:"مبلغ بازاریابی من (ریال)", actual:totalAmount, target:myTg.amount, color:"#2e8b57"})}
+    ${tgtCardHtml({label:"تعداد تراکنش من", actual:totalTx, target:myTg.tx, color:"#7a4fb0"})}
+    ${tgtCardHtml({label:"درصد مسدودی", actual:Math.round(myGprs.pct), target:null, color:"#1e3a5f", fmt:v=>Math.round(v).toLocaleString("fa-IR")+"٪"})}
+    ${tgtCardHtml({label:"TP (تراکنش ÷ بازاریابی)", actual:myRatios.TP, target:null, color:"#c9731a"})}
+    ${tgtCardHtml({label:"AP (مبلغ ÷ بازاریابی)", actual:myRatios.AP, target:null, color:"#0c8599"})}
+    ${tgtCardHtml({label:"AT (مبلغ ÷ تراکنش)", actual:myRatios.AT, target:null, color:"#a61e4d"})}
   `;
 
   // comparison with team average (non-confidential)
@@ -1910,7 +1952,7 @@ function renderMyDashboard(){
         <tr><td>تعداد بازاریابی</td><td>${fmtNum(totalCount)}</td><td>${fmtNum(avgCount.toFixed(1))}</td><td>${diffPill(totalCount,avgCount)}</td><td>${rankCell("count")}</td></tr>
         <tr><td>مبلغ بازاریابی</td><td>${fmtMoney(totalAmount)}</td><td>${fmtMoney(avgAmount.toFixed(0))}</td><td>${diffPill(totalAmount,avgAmount)}</td><td>${rankCell("amount")}</td></tr>
         <tr><td>تعداد تراکنش</td><td>${fmtNum(totalTx)}</td><td>${fmtNum(avgTx.toFixed(1))}</td><td>${diffPill(totalTx,avgTx)}</td><td>${rankCell("transactions")}</td></tr>
-        <tr><td>TP (تراکنش÷بازاریابی)</td><td>${myRatios.TP.toFixed(2)}</td><td>${avgRatios.TP.toFixed(2)}</td><td>${diffPill(myRatios.TP,avgRatios.TP)}</td><td>${rankCell("TP")}</td></tr>
+        <tr><td>TP (تراکنش÷بازاریابی)</td><td>${fmtNum(myRatios.TP)}</td><td>${fmtNum(avgRatios.TP)}</td><td>${diffPill(myRatios.TP,avgRatios.TP)}</td><td>${rankCell("TP")}</td></tr>
         <tr><td>AP (مبلغ÷بازاریابی)</td><td>${fmtMoney(myRatios.AP)}</td><td>${fmtMoney(avgRatios.AP)}</td><td>${diffPill(myRatios.AP,avgRatios.AP)}</td><td>${rankCell("AP")}</td></tr>
         <tr><td>AT (مبلغ÷تراکنش)</td><td>${fmtMoney(myRatios.AT)}</td><td>${fmtMoney(avgRatios.AT)}</td><td>${diffPill(myRatios.AT,avgRatios.AT)}</td><td>${rankCell("AT")}</td></tr>
       </tbody>
@@ -2147,6 +2189,7 @@ function renderReturnsView(){
 
 /* ================= WEIGHTS ================= */
 function renderWeightsView(){
+  renderTargetsEntry();
   const canEdit = currentUser.role==="manager" && currentUser.canEditWeights;
   const holder = document.getElementById("weightRows");
   holder.innerHTML = "";
@@ -2236,30 +2279,38 @@ function renderRegionsView(){
   buildFilterBar("regionsFiltersHolder", "regions", {excludeKeys:["employees","banks","sectors","channels"]});
   const filtered = applyFilters(records, "regions");
   const ranking = computeRegionRanking(filtered);
+  const diffHtml = (act, tg, f)=> tg>0 ? `<div style="font-size:11px;font-weight:800;color:${act>=tg?"#2e7d5b":"#c0392b"};">${act>=tg?"مازاد":"کسری"} ${f(Math.abs(act-tg))}</div>` : "";
+  const cell = (act, tg, ach, f)=> `${f(act)}${tg>0 ? `<div style="color:var(--muted);font-size:11px;">هدف: ${f(tg)}${pctChipHtml(ach)}</div>${diffHtml(act,tg,f)}` : `<div style="color:var(--muted);font-size:11px;">هدف ثبت نشده</div>`}`;
   const rows = ranking.map(r=>{
     let badgeClass = r.rank===1?"gold":r.rank===2?"silver":r.rank===3?"bronze":"";
     return `<tr>
       <td><span class="rank-badge ${badgeClass}">${r.rank}</span></td>
-      <td>${r.region}</td>
+      <td><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${fixedColorFor(r.region)||"#999"};margin-left:6px;"></span><strong>${r.region}</strong></td>
       <td>${r.manager}</td>
       <td>${fmtNum(r.employeeCount)}</td>
-      <td>${fmtMoney(r.amount)}<div style="color:var(--muted);font-size:11px;">هدف: ${fmtMoney(r.targetAmount)} — ${r.achAmountAdj.toFixed(1)}٪ تحقق (با ضریب)</div></td>
-      <td>${fmtNum(r.transactions)}<div style="color:var(--muted);font-size:11px;">هدف: ${fmtNum(r.targetTransactions)} — ${r.achTransactionsAdj.toFixed(1)}٪ تحقق (با ضریب)</div></td>
-      <td>${fmtNum(r.count)}<div style="color:var(--muted);font-size:11px;">هدف: ${fmtNum(r.targetCount)} — ${r.achCountAdj.toFixed(1)}٪ تحقق (با ضریب)</div></td>
-      <td>${r.TP.toFixed(2)}</td>
+      <td>${cell(r.count, r.target.count, r.achCount, fmtNum)}</td>
+      <td>${cell(r.amount, r.target.amount, r.achAmount, fmtMoney)}</td>
+      <td>${cell(r.transactions, r.target.tx, r.achTx, fmtNum)}</td>
+      <td>${fmtNum(r.TP)}</td>
       <td>${fmtMoney(r.AP)}</td>
       <td>${fmtMoney(r.AT)}</td>
-      <td>${r.dispersionCoef} × ${r.staffCoef}</td>
-      <td><strong>${r.finalScore.toFixed(1)}٪</strong></td>
-      <td>رتبه ${r.rankRaw} — <strong>${r.scoreRaw.toFixed(1)}٪</strong></td>
+      <td>${r.score===null ? '<span style="color:var(--muted);">—</span>' : `<strong style="color:${r.score>=100?"#2e7d5b":r.score>=70?"#d9a21b":"#c0392b"};">${Math.round(r.score).toLocaleString("fa-IR")}٪</strong>`}</td>
     </tr>`;
   }).join("");
+  const T = ranking.reduce((a,r)=>({count:a.count+r.count, amount:a.amount+r.amount, tx:a.tx+r.transactions, tc:a.tc+r.target.count, ta:a.ta+r.target.amount, tt:a.tt+r.target.tx}),{count:0,amount:0,tx:0,tc:0,ta:0,tt:0});
+  const tr = calcRatios(T.amount, T.tx, T.count);
   document.getElementById("regionsTableHolder").innerHTML = `
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:16px;">
+      ${tgtCardHtml({label:"تعداد بازاریابی (کل نواحی)", actual:T.count, target:T.tc, color:"#2f6fb5"})}
+      ${tgtCardHtml({label:"مبلغ بازاریابی (کل نواحی)", actual:T.amount, target:T.ta, color:"#2e8b57"})}
+      ${tgtCardHtml({label:"تعداد تراکنش (کل نواحی)", actual:T.tx, target:T.tt, color:"#7a4fb0"})}
+      ${tgtCardHtml({label:"TP", actual:tr.TP, target:null, color:"#c9731a"})}
+    </div>
     <table><thead><tr>
-      <th>رتبه</th><th>ناحیه</th><th>مسئول</th><th>تعداد کارکنان</th><th>مبلغ بازاریابی (واقعی / هدف)</th><th>تعداد تراکنش (واقعی / هدف)</th><th>تعداد بازاریابی (واقعی / هدف)</th><th>TP</th><th>AP</th><th>AT</th><th>ضریب پراکندگی × کارکنان</th><th>امتیاز نهایی (با ضریب)</th><th>رتبه و امتیاز بدون ضریب</th>
+      <th>رتبه</th><th>ناحیه</th><th>مسئول</th><th>تعداد کارکنان</th><th>تعداد بازاریابی (واقعی / هدف)</th><th>مبلغ بازاریابی (واقعی / هدف)</th><th>تعداد تراکنش (واقعی / هدف)</th><th>TP</th><th>AP</th><th>AT</th><th>میانگین تحقق اهداف</th>
     </tr></thead><tbody>${rows}</tbody></table>
-    <p class="small-note">هدف تغییر نمی‌کند: به ازای هر کارمند در ماه، ۴۰ مورد بازاریابی، ۱۰۰ میلیارد ریال مبلغ، و ۱۰,۰۰۰ تراکنش. عدد واقعی هر ناحیه مستقیم با همین هدف مقایسه می‌شود؛ ضریب پراکندگی و تعداد کارکنان فقط در انتهای محاسبه — روی عدد واقعی، نه روی هدف — ضرب می‌شود تا درصد تحقق «با ضریب» به‌دست بیاید.</p>`;
-  chartBars("chartRegions", ranking.slice().sort((a,b)=>b.finalScore-a.finalScore).map(r=>({label:r.region, value:r.finalScore})), {formatter:v=>v.toFixed(1)+"٪", color:"#1e3a5f"});
+    <p class="small-note">هدف هر ناحیه = مجموع اهداف پشتیبان‌های همان ناحیه در ماه‌های انتخاب‌شده (اهداف را مدیر سایت در تب «شاخص رتبه‌بندی» وارد می‌کند). امتیاز و رتبه‌ی ناحیه = میانگین درصد تحقق سه شاخص؛ سبز یعنی به هدف رسیده و قرمز یعنی نرسیده.</p>`;
+  chartBars("chartRegions", ranking.filter(r=>r.score!==null).sort((a,b)=>b.score-a.score).map(r=>({label:r.region, value:r.score, color:fixedColorFor(r.region)})), {formatter:v=>Math.round(v)+"٪"});
 
   const pillHolder = document.getElementById("regionPieIndicatorPills");
   pillHolder.innerHTML = "";
@@ -2318,7 +2369,7 @@ function renderFieldPerformanceView(field, opts){
       <td>${fmtNum(g.storeCount)} <span style="color:var(--muted);font-size:11.5px;">(${(g.storeCount/totalCount*100).toFixed(1)}٪)</span></td>
       <td>${fmtMoney(g.amount)} <span style="color:var(--muted);font-size:11.5px;">(${(g.amount/totalAmount*100).toFixed(1)}٪)</span></td>
       <td>${fmtNum(g.transactions)} <span style="color:var(--muted);font-size:11.5px;">(${(g.transactions/totalTx*100).toFixed(1)}٪)</span></td>
-      <td>${g.TP.toFixed(2)}</td>
+      <td>${fmtNum(g.TP)}</td>
       <td>${fmtMoney(g.AP)}</td>
       <td>${fmtMoney(g.AT)}</td>
     </tr>`).join("");
@@ -2349,15 +2400,18 @@ const ASSISTANT_TABS = {
     {id:"weaknesses", label:"نقاط ضعف"},
     {id:"overall", label:"تحلیل کلی"},
     {id:"suggestions", label:"پیشنهادها"},
+    {id:"mkAnalysis", label:"تحلیل بازاریابی (اجرای تحلیل)"},
   ],
   regionManager: [
     {id:"team", label:"کارکنان ناحیه من"},
     {id:"regionCompare", label:"مقایسه با نواحی دیگر"},
+    {id:"mkAnalysis", label:"تحلیل بازاریابی (اجرای تحلیل)"},
   ],
   fullAccess: [
     {id:"team", label:"تحلیل کارمندان"},
     {id:"regionCompare", label:"تحلیل نواحی"},
     {id:"strategic", label:"پیشنهاد استراتژیک"},
+    {id:"mkAnalysis", label:"تحلیل بازاریابی (اجرای تحلیل)"},
   ],
 };
 let assistantSubTab = null;
@@ -2367,7 +2421,7 @@ const ASSISTANT_METRICS = [
   {key:"amount", label:"مبلغ بازاریابی", fmt:fmtMoney},
   {key:"count", label:"تعداد بازاریابی", fmt:fmtNum},
   {key:"transactions", label:"تعداد تراکنش", fmt:fmtNum},
-  {key:"TP", label:"TP (تراکنش ÷ بازاریابی)", fmt:v=>v.toFixed(2)},
+  {key:"TP", label:"TP (تراکنش ÷ بازاریابی)", fmt:v=>fmtNum(v)},
   {key:"AP", label:"AP (مبلغ ÷ بازاریابی)", fmt:fmtMoney},
   {key:"AT", label:"AT (مبلغ ÷ تراکنش)", fmt:fmtMoney},
   {key:"gprsBlockedPct", label:"درصد مسدودی", fmt:v=>v.toFixed(1)+"٪"},
@@ -2818,15 +2872,26 @@ const giP0 = v => giF0(v)+"٪";
 let giState = {months:new Set(), emps:new Set()};
 let giRegState = {months:new Set()};
 let giTableMetric = {gi:"tp", reg:"tp"};
+let giChartMetric = {gi:"dev", reg:"dev"};
 let giEntry = {emp:"", jy:0, jm:0};
 
 function giMonthKeys(){
   return Array.from(new Set(generalInfo.map(r=>r.month))).sort((a,b)=>b.localeCompare(a));
 }
+function giAllMonthKeys(){
+  // every month of every relevant year, so any month can be picked (even before data exists)
+  const years = new Set([todayShamsi().jy]);
+  giMonthKeys().forEach(k=>years.add(Number(k.split("-")[0])));
+  targetsGeneral.forEach(x=>{ if(x.month) years.add(Number(x.month.split("-")[0])); });
+  const out = [];
+  Array.from(years).sort().forEach(y=>{ for(let m=1;m<=12;m++) out.push(y+"-"+String(m).padStart(2,"0")); });
+  return out;
+}
 function giEffectiveMonths(stateSet){
-  const keys = giMonthKeys();
+  const keys = giAllMonthKeys();
   const sel = Array.from(stateSet).filter(k=>keys.includes(k));
-  return new Set(sel.length ? sel : keys.slice(0,1));
+  const dataKeys = giMonthKeys();
+  return new Set(sel.length ? sel : dataKeys.slice(0,1));
 }
 function giPill(text, active, fn){ const b=document.createElement("button"); b.className="tab-pill"+(active?" active":""); b.textContent=text; b.onclick=fn; return b; }
 function giFilterRow(holder, label, nodes){
@@ -2836,9 +2901,10 @@ function giFilterRow(holder, label, nodes){
   nodes.forEach(n=>w.appendChild(n)); row.appendChild(w); holder.appendChild(row);
 }
 function giMonthPills(holder, stateObj, rerender){
-  const keys = giMonthKeys();
+  const keys = giAllMonthKeys();
+  const dataSet = new Set(giMonthKeys());
   const eff = giEffectiveMonths(stateObj.months);
-  giFilterRow(holder, "ماه (چندانتخابی)", keys.map(k=> giPill(adMonthLabel(k), eff.has(k), ()=>{
+  giFilterRow(holder, "ماه (چندانتخابی — هر ماه انتخاب شود همان نمایش داده می‌شود)", keys.map(k=> giPill(adMonthLabel(k)+(dataSet.has(k)?" ●":""), eff.has(k), ()=>{
     const cur = new Set(eff); if(cur.has(k)) cur.delete(k); else cur.add(k);
     stateObj.months = cur; rerender();
   })));
@@ -2856,7 +2922,17 @@ function giEntities(recs, by){
   return Object.values(map);
 }
 
+function giTgtCells(e, key){
+  if(!e.tgt || !e.tgt.has) return `<td>—</td><td>—</td><td>—</td>`;
+  const def = GI_METRICS.find(m=>m.key===key); const act = def.get(e), tv = Number(e.tgt[key])||0;
+  if(!(tv>0)) return `<td>—</td><td>—</td><td>—</td>`;
+  const ok = key==="inact" ? act<=tv : act>=tv, c = ok ? "#2e7d5b" : "#c0392b", d = act-tv;
+  return `<td>${giF0(tv)}</td><td style="color:${c};font-weight:800;">${giP0(act/tv*100)}</td><td style="color:${c};font-weight:800;">${d>0?"+":""}${giF0(d)}</td>`;
+}
 function giTableHtml(ents, key, entityLabel, ctx){
+  const hasT = ents.some(e=>e.tgt && e.tgt.has);
+  const TH = hasT ? "<th>هدف</th><th>درصد تحقق هدف</th><th>اختلاف از هدف</th>" : "";
+  const tc = e => hasT ? giTgtCells(e, key) : "";
   const def = GI_METRICS.find(m=>m.key===key);
   const badge = i => `<span class="rank-badge ${i===0?"gold":i===1?"silver":i===2?"bronze":""}">${fmtNum(i+1)}</span>`;
   const pctOf = e => e.dev ? e.inact/e.dev*100 : 0;
@@ -2875,12 +2951,12 @@ function giTableHtml(ents, key, entityLabel, ctx){
     const rk = e=>`<td>${badge(bRank[e.name]-1)} <span style="color:var(--muted);font-size:11px;">از ${fmtNum(branch.length)}</span></td><td>${fmtNum(rRank[e.name])} <span style="color:var(--muted);font-size:11px;">از ${fmtNum(rTotal[e.region])} (${e.region})</span></td>`;
     if(key==="inact"){
       return `<h4 style="margin:6px 0;color:var(--navy);">رتبه‌بندی غیرفعال (کمترین درصد غیرفعال بهترین است)</h4>
-      <table><thead><tr><th>رتبه در شعبه</th><th>رتبه در ناحیه</th><th>${entityLabel}</th><th>تعداد غیرفعال</th><th>درصد غیرفعال از دستگاه</th><th>سهم از کل غیرفعال‌های شعبه</th></tr></thead><tbody>
-      ${rows.map(e=>`<tr>${rk(e)}<td>${e.name}</td><td>${giF0(e.inact)}</td><td>${giP0(pctOf(e))}</td><td>${giP0(e.inact/sum*100)}</td></tr>`).join("")}</tbody></table>${note}`;
+      <table><thead><tr><th>رتبه در شعبه</th><th>رتبه در ناحیه</th><th>${entityLabel}</th><th>تعداد غیرفعال</th><th>درصد غیرفعال از دستگاه</th><th>سهم از کل غیرفعال‌های شعبه</th>${TH}</tr></thead><tbody>
+      ${rows.map(e=>`<tr>${rk(e)}<td>${e.name}</td><td>${giF0(e.inact)}</td><td>${giP0(pctOf(e))}</td><td>${giP0(e.inact/sum*100)}</td>${tc(e)}</tr>`).join("")}</tbody></table>${note}`;
     }
     return `<h4 style="margin:6px 0;color:var(--navy);">رتبه‌بندی ${def.label} (بر اساس سهم از کل شعبه)</h4>
-      <table><thead><tr><th>رتبه در شعبه</th><th>رتبه در ناحیه</th><th>${entityLabel}</th><th>مقدار</th><th>سهم از کل شعبه</th></tr></thead><tbody>
-      ${rows.map(e=>`<tr>${rk(e)}<td>${e.name}</td><td>${giF0(def.get(e))}</td><td>${giP0(def.get(e)/sum*100)}</td></tr>`).join("")}</tbody></table>${note}`;
+      <table><thead><tr><th>رتبه در شعبه</th><th>رتبه در ناحیه</th><th>${entityLabel}</th><th>مقدار</th><th>سهم از کل شعبه</th>${TH}</tr></thead><tbody>
+      ${rows.map(e=>`<tr>${rk(e)}<td>${e.name}</td><td>${giF0(def.get(e))}</td><td>${giP0(def.get(e)/sum*100)}</td>${tc(e)}</tr>`).join("")}</tbody></table>${note}`;
   }
   const isReg = entityLabel==="ناحیه";
   const rkH = isReg ? "رتبه در شعبه" : "رتبه", shH = isReg ? "سهم از کل شعبه" : "سهم از کل";
@@ -2889,12 +2965,12 @@ function giTableHtml(ents, key, entityLabel, ctx){
   rows.sort((a,b)=> key==="inact" ? (a.pct-b.pct) : (b.v-a.v));
   if(key==="inact"){
     return `<h4 style="margin:6px 0;color:var(--navy);">رتبه‌بندی غیرفعال (کمترین درصد غیرفعال بهترین است)</h4>
-    <table><thead><tr><th>${rkH}</th><th>${entityLabel}</th><th>تعداد غیرفعال</th><th>درصد غیرفعال از دستگاه</th><th>${isReg ? "سهم از کل غیرفعال‌های شعبه" : "سهم از کل غیرفعال‌ها"}</th></tr></thead><tbody>
-    ${rows.map((r,i)=>`<tr><td>${badge(i)}</td><td>${r.e.name}</td><td>${giF0(r.e.inact)}</td><td>${giP0(r.pct)}</td><td>${giP0(r.v/sum*100)}</td></tr>`).join("")}</tbody></table>`;
+    <table><thead><tr><th>${rkH}</th><th>${entityLabel}</th><th>تعداد غیرفعال</th><th>درصد غیرفعال از دستگاه</th><th>${isReg ? "سهم از کل غیرفعال‌های شعبه" : "سهم از کل غیرفعال‌ها"}</th>${TH}</tr></thead><tbody>
+    ${rows.map((r,i)=>`<tr><td>${badge(i)}</td><td>${r.e.name}</td><td>${giF0(r.e.inact)}</td><td>${giP0(r.pct)}</td><td>${giP0(r.v/sum*100)}</td>${tc(r.e)}</tr>`).join("")}</tbody></table>`;
   }
   return `<h4 style="margin:6px 0;color:var(--navy);">رتبه‌بندی ${def.label} (بر اساس سهم درصدی)</h4>
-    <table><thead><tr><th>${rkH}</th><th>${entityLabel}</th><th>مقدار</th><th>${shH}</th></tr></thead><tbody>
-    ${rows.map((r,i)=>`<tr><td>${badge(i)}</td><td>${r.e.name}</td><td>${giF0(r.v)}</td><td>${giP0(r.v/sum*100)}</td></tr>`).join("")}</tbody></table>`;
+    <table><thead><tr><th>${rkH}</th><th>${entityLabel}</th><th>مقدار</th><th>${shH}</th>${TH}</tr></thead><tbody>
+    ${rows.map((r,i)=>`<tr><td>${badge(i)}</td><td>${r.e.name}</td><td>${giF0(r.v)}</td><td>${giP0(r.v/sum*100)}</td>${tc(r.e)}</tr>`).join("")}</tbody></table>`;
 }
 
 // Two comparison pies: (1) inside the person's own region, (2) against every employee in the branch
@@ -2912,11 +2988,8 @@ function giComparePies(m, ents, ctx){
   }else{
     p1 = {title:"مقایسه با سایر ناحیه (هم‌ناحیه‌ای‌ها)", items:[{label:"سهم "+who, value:sel, color:NAVY},{label:"سایر ناحیه", value:Math.max(0,regTot-sel), color:GOLD}]};
   }
-  if(S.length >= all.length){
-    const byReg = {}; all.forEach(e=>{ byReg[e.region]=(byReg[e.region]||0)+m.get(e); });
-    p2 = {title:"سهم نواحی از کل شعبه", items:Object.entries(byReg).map(([k,v])=>({label:k, value:v})).sort((a,b)=>b.value-a.value)};
-  }else if(S.length === regionAll.length){
-    p2 = {title:"سهم "+regionName+" از کل شعبه", items:[{label:regionName, value:sel, color:NAVY},{label:"سایر ناحیه‌ها", value:Math.max(0,allTot-sel), color:GOLD}]};
+  if(S.length >= regionAll.length){
+    p2 = null; // whole region(s) selected: region-share pies are intentionally not shown
   }else{
     p2 = {title:`سهم از کل ${fmtNum(all.length)} پشتیبان شعبه`, items:[{label:"سهم "+who, value:sel, color:NAVY},{label:"سایر پشتیبان‌های شعبه", value:Math.max(0,allTot-sel), color:GOLD}]};
   }
@@ -2927,9 +3000,18 @@ function giRenderDashboard(containerId, ents, uid, entityLabel, ctx){
   if(!ents.length){ el.innerHTML = `<div class="section-card"><div class="empty-state"><div class="big">📭</div>برای ماه/پشتیبان انتخاب‌شده هنوز اطلاعات کلی وارد نشده است.</div></div>`; return; }
   const T = ents.reduce((a,e)=>({tx:a.tx+e.tx, amt:a.amt+e.amt, dev:a.dev+e.dev, inact:a.inact+e.inact}),{tx:0,amt:0,dev:0,inact:0});
   const tp = T.dev ? T.tx/T.dev : 0, ap = T.dev ? T.amt/T.dev : 0, at = T.tx ? T.amt/T.tx : 0, ip = T.dev ? T.inact/T.dev*100 : 0;
-  const metricOpts = [["tp","TP"],["ap","AP"],["at","AT"],["inact","غیرفعال"],["all","همه"]];
+  // total target: sum of the shown entities' targets (ratios derived from the totals, or the single entity's own)
+  const TT = (()=>{
+    const has = ents.some(e=>e.tgt && e.tgt.has);
+    if(ents.length===1 && ents[0].tgt) return ents[0].tgt;
+    const sm = k=>ents.reduce((a,e)=>a+((e.tgt&&e.tgt[k])||0),0);
+    const t = {has, dev:sm("dev"), tx:sm("tx"), amt:sm("amt"), inact:sm("inact")};
+    t.tp = t.dev ? t.tx/t.dev : 0; t.ap = t.dev ? t.amt/t.dev : 0; t.at = t.tx ? t.amt/t.tx : 0;
+    return t;
+  })();
+  const metricOpts = [["dev","تعداد دستگاه"],["tp","TP"],["ap","AP"],["at","AT"],["inact","غیرفعال"],["all","همه"]];
   const sel = giTableMetric[uid] || "tp";
-  const keys = sel==="all" ? ["tp","ap","at","inact"] : [sel];
+  const keys = sel==="all" ? ["dev","tp","ap","at","inact"] : [sel];
   const chartCard = (m, sub)=>`<div class="section-card"><h3>${m.label}${sub||""}</h3>
       <div class="grid-2" style="grid-template-columns:1fr 1fr;">
         <div><div style="font-size:12px;color:var(--muted);margin-bottom:6px;">${m.key==="inact"?"سهم درصدی از کل غیرفعال‌ها":"سهم درصدی از کل"}</div><div id="${uid}_pie_${m.key}"></div></div>
@@ -2937,40 +3019,56 @@ function giRenderDashboard(containerId, ents, uid, entityLabel, ctx){
       </div></div>`;
   const byKey = k=>GI_METRICS.find(m=>m.key===k);
   el.innerHTML = `
-    <div class="kpi-grid">
-      <div class="kpi-card"><div class="label">تعداد کل تراکنش</div><div class="value">${giF0(T.tx)}</div></div>
-      <div class="kpi-card"><div class="label">مبلغ کل تراکنش</div><div class="value" style="font-size:18px;">${giF0(T.amt)}</div></div>
-      <div class="kpi-card"><div class="label">تعداد کل دستگاه</div><div class="value">${giF0(T.dev)}</div></div>
-      <div class="kpi-card"><div class="label">TP (تراکنش ÷ دستگاه)</div><div class="value">${giF0(tp)}</div></div>
-      <div class="kpi-card"><div class="label">AP (مبلغ ÷ دستگاه)</div><div class="value" style="font-size:18px;">${giF0(ap)}</div></div>
-      <div class="kpi-card"><div class="label">AT (مبلغ ÷ تراکنش)</div><div class="value" style="font-size:18px;">${giF0(at)}</div></div>
-      <div class="kpi-card"><div class="label">غیرفعال</div><div class="value">${giF0(T.inact)}</div><div class="sub">${giP0(ip)} از تعداد دستگاه</div></div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin-bottom:16px;">
+      ${tgtCardHtml({label:"تعداد کل دستگاه", actual:T.dev, target:TT.has?TT.dev:null, color:"#2f6fb5"})}
+      ${tgtCardHtml({label:"تعداد کل تراکنش", actual:T.tx, target:TT.has?TT.tx:null, color:"#7a4fb0"})}
+      ${tgtCardHtml({label:"مبلغ کل تراکنش (ریال)", actual:T.amt, target:TT.has?TT.amt:null, color:"#2e8b57"})}
+      ${tgtCardHtml({label:"TP (تراکنش ÷ دستگاه)", actual:Math.round(tp), target:TT.has?Math.round(TT.tp):null, color:"#c9731a"})}
+      ${tgtCardHtml({label:"AP (مبلغ ÷ دستگاه)", actual:Math.round(ap), target:TT.has?Math.round(TT.ap):null, color:"#0c8599"})}
+      ${tgtCardHtml({label:"AT (مبلغ ÷ تراکنش)", actual:Math.round(at), target:TT.has?Math.round(TT.at):null, color:"#a61e4d"})}
+      ${tgtCardHtml({label:"دستگاه غیرفعال (هدف = سقف مجاز)", actual:T.inact, target:TT.has?TT.inact:null, color:"#c0392b", inverse:true})}
+      ${tgtCardHtml({label:"درصد غیرفعال از دستگاه", actual:Math.round(ip), target:null, color:"#495057", fmt:v=>Math.round(v).toLocaleString("fa-IR")+"٪"})}
     </div>
     <div class="section-card"><h3>جدول رتبه‌بندی</h3>
       <div class="tab-pill-group" id="${uid}_tablePills"></div>
       ${keys.map(k=>giTableHtml(ents,k,entityLabel,ctx)).join('<div style="height:14px;"></div>')}
     </div>
-    ${ctx ? `<div class="section-card"><h3>مقایسه با کل شعبه</h3>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;">
-        ${["dev","amt","tx","tp","ap","at","inact"].map(k=>`<div style="border:1px solid var(--border);border-radius:12px;padding:12px;"><div style="font-weight:700;color:var(--navy);margin-bottom:8px;font-size:13px;">${byKey(k).label}</div>
-          <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;" id="${uid}_t1_${k}"></div><div id="${uid}_pie_${k}"></div>
-          <div style="font-size:11.5px;color:var(--muted);margin:10px 0 4px;" id="${uid}_t2_${k}"></div><div id="${uid}_pie2_${k}"></div></div>`).join("")}
-      </div></div>` : `${["dev","amt","tx"].map(k=>chartCard(byKey(k))).join("")}
-    ${["tp","ap","at","inact"].map(k=>chartCard(byKey(k))).join("")}`}`;
+    <div class="section-card"><h3>نمودارها</h3>
+      <div class="tab-pill-group" id="${uid}_chartPills"></div>
+      <div id="${uid}_chartsBody"></div>
+    </div>`;
   const pills = document.getElementById(uid+"_tablePills");
   metricOpts.forEach(([k,l])=> pills.appendChild(giPill(l, sel===k, ()=>{ giTableMetric[uid]=k; giRenderDashboard(containerId, ents, uid, entityLabel, ctx); })));
-  GI_METRICS.forEach(m=>{
+  const cSel = giChartMetric[uid] || "dev";
+  const cPills = document.getElementById(uid+"_chartPills");
+  [["dev","تعداد دستگاه"],["amt","مبلغ تراکنش"],["tx","تعداد تراکنش"],["tp","TP"],["ap","AP"],["at","AT"],["inact","غیرفعال"],["all","همه"]].forEach(([k,l])=>
+    cPills.appendChild(giPill(l, cSel===k, ()=>{ giChartMetric[uid]=k; giRenderDashboard(containerId, ents, uid, entityLabel, ctx); })));
+  const shownMetrics = cSel==="all" ? GI_METRICS : GI_METRICS.filter(m=>m.key===cSel);
+  const multi = ents.length>1; // a bar chart only makes sense when several people/regions are compared
+  document.getElementById(uid+"_chartsBody").innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;">${shownMetrics.map(m=>`
+    <div style="border:1px solid var(--border);border-radius:12px;padding:12px;"><div style="font-weight:800;color:var(--navy);margin-bottom:8px;">${m.label}</div>
+      <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;" id="${uid}_t1_${m.key}"></div><div id="${uid}_pie_${m.key}"></div>
+      <div id="${uid}_p2wrap_${m.key}" style="display:none;"><div style="font-size:11.5px;color:var(--muted);margin:10px 0 4px;" id="${uid}_t2_${m.key}"></div><div id="${uid}_pie2_${m.key}"></div></div>
+      ${multi ? `<div style="font-size:11.5px;color:var(--muted);margin:12px 0 4px;">مقدار عددی</div><div id="${uid}_bar_${m.key}"></div>` : ""}
+    </div>`).join("")}</div>`;
+  shownMetrics.forEach(m=>{
     if(ctx){
       const c = giComparePies(m, ents, ctx);
       document.getElementById(uid+"_t1_"+m.key).textContent = c.p1.title;
-      document.getElementById(uid+"_t2_"+m.key).textContent = c.p2.title;
       chartPie(uid+"_pie_"+m.key, c.p1.items, {fmt:giF0, pctDigits:0});
-      chartPie(uid+"_pie2_"+m.key, c.p2.items, {fmt:giF0, pctDigits:0});
+      if(c.p2){
+        document.getElementById(uid+"_p2wrap_"+m.key).style.display = "";
+        document.getElementById(uid+"_t2_"+m.key).textContent = c.p2.title;
+        chartPie(uid+"_pie2_"+m.key, c.p2.items, {fmt:giF0, pctDigits:0});
+      }
     }else{
-      const items = ents.map(e=>({label:e.name, value:m.get(e)})).sort((a,b)=>b.value-a.value);
-      const pieItems = items.slice();
-      if(entityLabel==="ناحیه") Object.keys(REGIONS).forEach(rn=>{ if(!pieItems.some(i=>i.label===rn)) pieItems.push({label:rn, value:0}); }); // always show all three regions
+      document.getElementById(uid+"_t1_"+m.key).textContent = entityLabel==="ناحیه" ? "سهم هر ناحیه از کل شعبه" : "سهم درصدی از کل";
+      const pieItems = ents.map(e=>({label:e.name, value:m.get(e)})).sort((a,b)=>b.value-a.value);
+      if(entityLabel==="ناحیه") Object.keys(REGIONS).forEach(rn=>{ if(!pieItems.some(i=>i.label===rn)) pieItems.push({label:rn, value:0}); });
       chartPie(uid+"_pie_"+m.key, pieItems, {fmt:giF0, pctDigits:0});
+    }
+    if(multi){
+      const items = ents.map(e=>({label:e.name, value:m.get(e)})).sort((a,b)=>b.value-a.value);
       chartBars(uid+"_bar_"+m.key, items, {formatter:giF0, color:"#4472a8"});
     }
   });
@@ -3003,6 +3101,43 @@ function giTrendVerdict(pts, bad){
   const good = bad ? !up : up;
   return {txt: up ? "نسبت به ماه قبل صعودی بوده ▲" : "نسبت به ماه قبل نزولی بوده ▼", cls: good ? "good" : "warn"};
 }
+// ---- grouped column chart (value labels on top, colour per series) ----
+function chartColumns(containerId, labels, series, opts={}){
+  const el = document.getElementById(containerId);
+  if(!el) return;
+  if(!labels.length || !series.length){ el.innerHTML = `<div class="empty-state" style="padding:20px;">داده‌ای برای نمایش نیست.</div>`; return; }
+  const W = Math.max(el.clientWidth||600, 320), H = opts.height||260;
+  const padL = 10, padR = 10, padT = 26, padB = 40;
+  const plotW = W-padL-padR, plotH = H-padT-padB;
+  const nS = series.length, gW = plotW/labels.length;
+  const bW = Math.max(8, Math.min(40, gW*0.78/nS));
+  const maxV = Math.max(1, ...series.flatMap(s=>s.values));
+  const fmt = opts.fmt || (v=>Math.round(v).toLocaleString("fa-IR"));
+  let svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:${H}px;" xmlns="http://www.w3.org/2000/svg">`;
+  for(let g=0; g<=3; g++){ const y = padT+plotH-plotH*g/3; svg += `<line x1="${padL}" y1="${y}" x2="${W-padR}" y2="${y}" stroke="#e6edf4" stroke-width="1"/>`; }
+  labels.forEach((lab,gi)=>{
+    const gx = padL + gi*gW + gW/2 - (nS*bW + (nS-1)*3)/2;
+    series.forEach((s,si)=>{
+      const v = s.values[gi]||0, h = Math.max(v>0?2:0, v/maxV*plotH), x = gx + si*(bW+3), y = padT+plotH-h;
+      const col = fixedColorFor(s.name) || s.color || CHART_PALETTE[si%CHART_PALETTE.length];
+      svg += `<rect x="${x}" y="${y}" width="${bW}" height="${h}" rx="4" fill="${col}"/>`;
+      svg += `<text x="${x+bW/2}" y="${y-5}" font-size="10" font-weight="700" fill="#33475b" text-anchor="middle">${fmt(v)}</text>`;
+    });
+    svg += `<text x="${padL+gi*gW+gW/2}" y="${H-12}" font-size="11" fill="#5c6b7a" text-anchor="middle">${lab}</text>`;
+  });
+  svg += `</svg>`;
+  if(series.length>1) svg += `<div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:4px;">${series.map((s,si)=>`<span style="font-size:12px;display:flex;align-items:center;gap:6px;"><span style="width:10px;height:10px;border-radius:3px;background:${fixedColorFor(s.name)||s.color||CHART_PALETTE[si%CHART_PALETTE.length]};display:inline-block;"></span>${s.name}</span>`).join("")}</div>`;
+  el.innerHTML = svg;
+}
+
+// unified points for one entity: gi metrics by month, PM / collection by period
+function giTrendPoints(by, name, metricKey, scopeRecs){
+  if(metricKey==="pm" || metricKey==="col"){
+    return giProcessSeries(by, name, metricKey==="pm" ? isPmOrder : isCollectionOrder)
+      .map(p=>({key:p.period, label:giPeriodLabel(p.period), value:p.pct, total:p.total, success:p.success, left:p.left}));
+  }
+  return giTrendSeries(by, name, metricKey, scopeRecs).map(p=>({key:p.month, label:adMonthLabel(p.month), short:PERSIAN_MONTHS[Number(p.month.split("-")[1])-1], value:p.value}));
+}
 function giRenderTrend(containerId, uid, by, names, scopeRecs, entityLabel){
   const el = document.getElementById(containerId);
   const st = giTrend[uid];
@@ -3010,46 +3145,89 @@ function giRenderTrend(containerId, uid, by, names, scopeRecs, entityLabel){
   if(by==="region" && st.sel.size===0) names.forEach(n=>st.sel.add(n));
   if(by!=="region" && st.sel.size===0) st.sel.add(names[0]);
   const sel = names.filter(n=>st.sel.has(n));
-  const mdef = GI_TREND_METRICS.find(m=>m.key===st.metric);
+  const isProc = st.metric==="pm" || st.metric==="col";
+  const mdef = GI_TREND_METRICS.find(m=>m.key===st.metric) || {key:st.metric, label: st.metric==="pm" ? "PM (درصد انجام)" : "جمع‌آوری (درصد انجام)"};
   const bad = GI_BAD_UP.includes(st.metric);
-  const allMonths = Array.from(new Set(scopeRecs.map(r=>r.month))).sort();
-  const palette = ["#1e3a5f","#c0392b","#2e7d5b","#c9a227","#7a5c96","#4472a8","#a5652f","#5c6b7a"];
+  const unit = isProc ? "٪" : "";
+  const fv = v => giF0(v)+unit;
+  const again = ()=>giRenderTrend(containerId, uid, by, names, scopeRecs, entityLabel);
   el.innerHTML = `
     <div class="section-card"><h3>فیلتر روند</h3>
       <div style="font-size:12px;font-weight:700;color:var(--muted);margin-bottom:6px;">شاخص</div><div id="${uid}_tMetric" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;"></div>
       <div style="font-size:12px;font-weight:700;color:var(--muted);margin-bottom:6px;">${entityLabel} (با کلیک روی هر مورد، روندش نمایش داده می‌شود)</div><div id="${uid}_tEnt" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
     </div>
-    <div class="section-card"><h3>نمودار روند ${mdef.label}</h3><div id="${uid}_tChart"></div>
-      <p class="small-note">ماهی که برای آن مورد ثبت نشده باشد در نمودار صفر نمایش داده می‌شود ولی در تحلیل حساب نمی‌شود.</p></div>
-    <div id="${uid}_tCards"></div>
-    <h3 style="margin:18px 0 10px;color:var(--navy);">روند PM و جمع‌آوری (دوره به دوره)</h3>
-    <div id="${uid}_pTrend"></div>`;
+    <div id="${uid}_tCompare"></div>
+    <div class="grid-2" style="grid-template-columns:1fr 1fr;">
+      <div class="section-card"><h3>نمودار ستونی — ${mdef.label}</h3><div id="${uid}_tCols"></div></div>
+      <div class="section-card"><h3>نمودار روند و خط هدف — ${mdef.label}</h3><div id="${uid}_tChart"></div></div>
+    </div>
+    <div id="${uid}_tCards"></div>`;
   const mh = document.getElementById(uid+"_tMetric"), eh = document.getElementById(uid+"_tEnt");
-  const again = ()=>giRenderTrend(containerId, uid, by, names, scopeRecs, entityLabel);
-  GI_TREND_METRICS.forEach(m=> mh.appendChild(giPill(m.label, st.metric===m.key, ()=>{ st.metric=m.key; again(); })));
+  const metricPills = [...GI_TREND_METRICS.map(m=>[m.key,m.label]), ["pm","PM (درصد انجام)"], ["col","جمع‌آوری (درصد انجام)"]];
+  metricPills.forEach(([k,l])=> mh.appendChild(giPill(l, st.metric===k, ()=>{ st.metric=k; again(); })));
   names.forEach(n=> eh.appendChild(giPill(n, st.sel.has(n), ()=>{ if(st.sel.has(n)) st.sel.delete(n); else st.sel.add(n); again(); })));
-  const series = sel.map((n,i)=>{
-    const pts = giTrendSeries(by, n, st.metric, scopeRecs);
-    return {name:n, pts, color:palette[i%palette.length], values: allMonths.map(mk=>{ const p=pts.find(x=>x.month===mk); return p ? Math.round(p.value) : 0; })};
+
+  const data = sel.map(n=>({n, pts:giTrendPoints(by, n, st.metric, scopeRecs)}));
+  // x axis: union of keys in chronological order
+  const keyOrder = isProc
+    ? (a,b)=>{ const x=giPeriodKey(a), y=giPeriodKey(b); return x[0]-y[0] || x[1]-y[1]; }
+    : (a,b)=>a.localeCompare(b);
+  const keys = Array.from(new Set(data.flatMap(d=>d.pts.map(p=>p.key)))).sort(keyOrder);
+  const labelOf = k => { const p = data.flatMap(d=>d.pts).find(x=>x.key===k); return p ? (p.short || p.label) : k; };
+  const valuesFor = d => keys.map(k=>{ const p=d.pts.find(x=>x.key===k); return p ? Math.round(p.value) : 0; });
+
+  // ---- before / after cards ----
+  const cmpHtml = data.map(d=>{
+    const col = fixedColorFor(d.n) || "#1e3a5f";
+    if(d.pts.length<2) return `<div style="border:1px solid var(--border);border-radius:14px;padding:14px;background:#fff;"><div style="font-weight:800;color:${col};">${d.n}</div><div style="font-size:12px;color:var(--muted);margin-top:8px;">${d.pts.length ? "فقط یک "+(isProc?"دوره":"ماه")+" داده دارد؛ برای مقایسه حداقل دو مورد لازم است." : "داده‌ای ثبت نشده است."}</div></div>`;
+    const last = d.pts[d.pts.length-1], prev = d.pts[d.pts.length-2], first = d.pts[0];
+    const dv = Math.round(last.value)-Math.round(prev.value), pc = prev.value ? dv/prev.value*100 : 0;
+    const up = dv>0, flat = dv===0, good = bad ? !up : up;
+    const tone = flat ? "#5c6b7a" : good ? "#2e7d5b" : "#c0392b";
+    const mx = Math.max(prev.value, last.value, 1);
+    const hh = v => Math.max(6, v/mx*90);
+    const overall = Math.round(last.value)-Math.round(first.value);
+    return `<div style="border:1px solid var(--border);border-radius:14px;overflow:hidden;background:#fff;box-shadow:0 4px 14px rgba(30,58,95,.07);">
+      <div style="background:${col};color:#fff;padding:10px 16px;font-weight:800;display:flex;justify-content:space-between;"><span>${d.n}</span><span style="font-size:11.5px;opacity:.9;">${mdef.label}</span></div>
+      <div style="display:flex;align-items:flex-end;justify-content:center;gap:26px;padding:16px 14px 6px;height:150px;">
+        <div style="text-align:center;"><div style="font-size:12px;font-weight:800;color:#33475b;margin-bottom:4px;">${fv(prev.value)}</div><div style="width:52px;height:${hh(prev.value)}px;background:#b8c4d2;border-radius:8px 8px 0 0;margin:0 auto;"></div></div>
+        <div style="font-size:26px;color:${tone};align-self:center;font-weight:800;">${flat?"＝":up?"▲":"▼"}</div>
+        <div style="text-align:center;"><div style="font-size:12px;font-weight:800;color:#33475b;margin-bottom:4px;">${fv(last.value)}</div><div style="width:52px;height:${hh(last.value)}px;background:${col};border-radius:8px 8px 0 0;margin:0 auto;"></div></div>
+      </div>
+      <div style="display:flex;justify-content:center;gap:26px;font-size:11.5px;color:var(--muted);"><span>${prev.short||prev.label}</span><span style="width:26px;"></span><span>${last.short||last.label}</span></div>
+      <div style="padding:10px 14px 14px;text-align:center;">
+        <div style="display:inline-block;background:${tone}1a;color:${tone};font-weight:800;border-radius:20px;padding:5px 14px;font-size:13px;">${flat?"ثابت نسبت به قبل":`${up?"صعودی":"نزولی"} ${dv>0?"+":""}${giF0(dv)}${unit} (${pc>0?"+":""}${giF0(pc)}٪)`}</div>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:8px;">از ${first.short||first.label} تا ${last.short||last.label}: ${overall===0?"تغییری نداشته":(overall>0?"مجموعاً صعودی ":"مجموعاً نزولی ")+(overall>0?"+":"")+giF0(overall)+unit}</div>
+      </div></div>`;
+  }).join("");
+  document.getElementById(uid+"_tCompare").innerHTML = `<div class="section-card"><h3>مقایسه‌ی قبل و بعد (آخرین ${isProc?"دوره":"ماه"} نسبت به ${isProc?"دوره":"ماه"} قبل)</h3>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;">${cmpHtml}</div></div>`;
+
+  // ---- charts ----
+  chartColumns(uid+"_tCols", keys.map(labelOf), data.map(d=>({name:d.n, values:valuesFor(d)})), {height:270, fmt:v=>giF0(v)+unit});
+  const tKey = ["dev","amt","tx","tp","ap","at","inact"].includes(st.metric) ? st.metric : null;
+  const tSeries = [];
+  if(tKey && !isProc) sel.forEach(n=>{
+    const names2 = by==="region" ? (REGIONS[n]?REGIONS[n].members:[]) : [n];
+    const vals = keys.map(mk=>{ const t = giTargetFor(names2, new Set([mk]), by!=="region"); return t.has ? Math.round(t[tKey]||0) : 0; });
+    if(vals.some(v=>v>0)) tSeries.push({name:"هدف "+n, values:vals, color: sel.length===1 ? "#e8590c" : (fixedColorFor(n)||"#e8590c"), dash:true});
   });
-  chartLine(uid+"_tChart", allMonths.map(mk=>PERSIAN_MONTHS[Number(mk.split("-")[1])-1]), series.map(s=>({name:s.name, values:s.values, color:s.color})), {height:280});
-  giProcessTrend(uid, by, sel);
-  document.getElementById(uid+"_tCards").innerHTML = series.map(s=>{
-    const v = giTrendVerdict(s.pts, bad);
-    const first = s.pts[0], last = s.pts[s.pts.length-1];
-    const overall = s.pts.length>=2 ? (()=>{ const d=Math.round(last.value)-Math.round(first.value); return d===0?"در کل بازه ثابت بوده":(d>0?"در کل بازه صعودی بوده":"در کل بازه نزولی بوده"); })() : "";
-    return `<div class="section-card"><h3>${s.name} — ${mdef.label} <span class="pill ${v.cls}" style="margin-right:8px;">${v.txt}</span></h3>
-      ${overall ? `<p class="small-note" style="margin:0 0 8px;">${overall} (از ${adMonthLabel(first.month)} تا ${adMonthLabel(last.month)})</p>` : ""}
-      <table><thead><tr><th>ماه</th><th>مقدار</th><th>تغییر نسبت به ماه قبل</th><th>درصد تغییر</th><th>وضعیت</th></tr></thead><tbody>
-      ${s.pts.map((p,i)=>{
-        if(i===0) return `<tr><td>${adMonthLabel(p.month)}</td><td>${giF0(p.value)}</td><td>—</td><td>—</td><td>—</td></tr>`;
-        const pv = s.pts[i-1].value, d = Math.round(p.value)-Math.round(pv), pc = pv ? d/pv*100 : 0;
-        const up = d>0, good = bad ? !up : up;
-        const status = d===0 ? `<span class="pill neutral">ثابت</span>` : `<span class="pill ${good?"good":"warn"}">${up?"صعودی ▲":"نزولی ▼"}</span>`;
-        return `<tr><td>${adMonthLabel(p.month)}</td><td>${giF0(p.value)}</td><td>${d>0?"+":""}${giF0(d)}</td><td>${d>0?"+":""}${giP0(pc)}</td><td>${status}</td></tr>`;
-      }).join("")}</tbody></table></div>`;
+  chartLine(uid+"_tChart", keys.map(labelOf), [...data.map(d=>({name:d.n, values:valuesFor(d)})), ...tSeries], {height:270});
+
+  // ---- detail tables ----
+  document.getElementById(uid+"_tCards").innerHTML = data.filter(d=>d.pts.length).map(d=>{
+    const col = fixedColorFor(d.n) || "#1e3a5f";
+    return `<details class="section-card" style="border-right:5px solid ${col};"><summary style="cursor:pointer;font-weight:800;color:var(--navy);">جدول ماه‌به‌ماه — ${d.n}</summary>
+      <table style="margin-top:10px;"><thead><tr><th>${isProc?"دوره":"ماه"}</th><th>${isProc?"درصد انجام":"مقدار"}</th>${isProc?"<th>کل</th><th>موفق</th><th>مانده</th>":""}<th>تغییر نسبت به قبل</th><th>درصد تغییر</th><th>وضعیت</th></tr></thead><tbody>
+      ${d.pts.map((p,i)=>{
+        const extra = isProc ? `<td>${giF0(p.total)}</td><td>${giF0(p.success)}</td><td>${giF0(p.left)}</td>` : "";
+        if(i===0) return `<tr><td>${p.label}</td><td>${fv(p.value)}</td>${extra}<td>—</td><td>—</td><td>—</td></tr>`;
+        const pv = d.pts[i-1].value, dd = Math.round(p.value)-Math.round(pv), pc = pv ? dd/pv*100 : 0, up = dd>0, good = bad ? !up : up;
+        return `<tr><td>${p.label}</td><td>${fv(p.value)}</td>${extra}<td>${dd>0?"+":""}${giF0(dd)}${unit}</td><td>${dd>0?"+":""}${giP0(pc)}</td><td>${dd===0?`<span class="pill neutral">ثابت</span>`:`<span class="pill ${good?"good":"warn"}">${up?"صعودی ▲":"نزولی ▼"}</span>`}</td></tr>`;
+      }).join("")}</tbody></table></details>`;
   }).join("");
 }
+
 // ---- PM / collection trend, period by period (for the selected employees / regions) ----
 function giPeriodKey(p){ const m = String(p||"").match(/(\d{4})\D+(\d{1,2})/); return m ? [Number(m[1]),Number(m[2])] : [0,0]; }
 const GI_ORDINALS = ["اول","دوم","سوم","چهارم","پنجم","ششم","هفتم","هشتم","نهم","دهم","یازدهم","دوازدهم"];
@@ -3065,38 +3243,6 @@ function giProcessSeries(by, name, listFn){
   return Object.values(map).sort((a,b)=>{ const x=giPeriodKey(a.period), y=giPeriodKey(b.period); return x[0]-y[0] || x[1]-y[1]; })
     .map(o=>({...o, left:o.total-o.success, pct:o.total ? o.success/o.total*100 : 0}));
 }
-function giProcessTrend(uid, by, sel){
-  const holder = document.getElementById(uid+"_pTrend");
-  if(!holder) return;
-  const palette = ["#1e3a5f","#c0392b","#2e7d5b","#c9a227","#7a5c96","#4472a8","#a5652f","#5c6b7a"];
-  const procs = [{key:"pm", label:"PM", fn:isPmOrder},{key:"col", label:"جمع‌آوری", fn:isCollectionOrder}];
-  holder.innerHTML = procs.map(pr=>{
-    const per = sel.map(n=>({n, pts:giProcessSeries(by,n,pr.fn)}));
-    const any = per.some(x=>x.pts.length);
-    return `<div class="section-card"><h3>روند ${pr.label} — دوره به دوره (درصد انجام)</h3>
-      ${any ? `<div id="${uid}_pt_${pr.key}"></div>` : `<div class="empty-state">برای ${pr.label} داده‌ای ثبت نشده است.</div>`}
-    </div>
-    ${per.filter(x=>x.pts.length).map(x=>{
-      const last = x.pts[x.pts.length-1], prev = x.pts.length>1 ? x.pts[x.pts.length-2] : null;
-      let verdict = `<span class="pill neutral">برای مقایسه حداقل دو دوره لازم است</span>`;
-      if(prev){ const d = Math.round(last.pct)-Math.round(prev.pct); verdict = d===0 ? `<span class="pill neutral">نسبت به دوره قبل ثابت</span>` : `<span class="pill ${d>0?"good":"warn"}">${d>0?"نسبت به دوره قبل صعودی ▲":"نسبت به دوره قبل نزولی ▼"}</span>`; }
-      return `<div class="section-card"><h3>${x.n} — ${pr.label} <span style="margin-right:8px;">${verdict}</span></h3>
-        <table><thead><tr><th>دوره</th><th>تعداد کل</th><th>موفق</th><th>مانده</th><th>درصد انجام</th><th>تغییر نسبت به دوره قبل</th><th>وضعیت</th></tr></thead><tbody>
-        ${x.pts.map((p,i)=>{
-          if(i===0) return `<tr><td>${giPeriodLabel(p.period)}</td><td>${giF0(p.total)}</td><td>${giF0(p.success)}</td><td>${giF0(p.left)}</td><td>${giP0(p.pct)}</td><td>—</td><td>—</td></tr>`;
-          const d = Math.round(p.pct)-Math.round(x.pts[i-1].pct);
-          return `<tr><td>${giPeriodLabel(p.period)}</td><td>${giF0(p.total)}</td><td>${giF0(p.success)}</td><td>${giF0(p.left)}</td><td>${giP0(p.pct)}</td><td>${d>0?"+":""}${giF0(d)} واحد درصد</td><td>${d===0?`<span class="pill neutral">ثابت</span>`:`<span class="pill ${d>0?"good":"warn"}">${d>0?"صعودی ▲":"نزولی ▼"}</span>`}</td></tr>`;
-        }).join("")}</tbody></table></div>`;
-    }).join("")}`;
-  }).join("");
-  procs.forEach(pr=>{
-    const per = sel.map(n=>({n, pts:giProcessSeries(by,n,pr.fn)}));
-    const periods = Array.from(new Set(per.flatMap(x=>x.pts.map(p=>p.period)))).sort((a,b)=>{ const x=giPeriodKey(a), y=giPeriodKey(b); return x[0]-y[0] || x[1]-y[1]; });
-    if(!periods.length) return;
-    chartLine(uid+"_pt_"+pr.key, periods.map(giPeriodLabel), per.map((x,i)=>({name:x.n, color:palette[i%palette.length], values:periods.map(pd=>{ const p=x.pts.find(q=>q.period===pd); return p?Math.round(p.pct):0; })})), {height:260});
-  });
-}
-
 function giTabsBar(holderId, current, setFn){
   const h = document.getElementById(holderId); h.innerHTML = "";
   [["overview","نمای کلی"],["trend","روند عملکرد"]].forEach(([k,l])=> h.appendChild(giPill(l, current===k, ()=>setFn(k))));
@@ -3130,6 +3276,7 @@ function renderGeneralInfoView(){
   const recs = generalInfo.filter(r=>months.has(r.month) && allowed.includes(r.employee) && (giState.emps.size===0 || giState.emps.has(r.employee)));
   const branchEnts = giEntities(generalInfo.filter(r=>months.has(r.month)), "employee");
   const shown = giEntities(recs,"employee");
+  giAttachTargets(shown, "employee", months);
   giRenderDashboard("giBody", shown, "gi", "پشتیبان", {all:branchEnts, full: shown.length>=branchEnts.length});
 }
 function giRenderRegions(){
@@ -3147,7 +3294,110 @@ function giRenderRegions(){
   giMonthPills(holder, giRegState, giRenderRegions);
   const months = giEffectiveMonths(giRegState.months);
   const recs = generalInfo.filter(r=>months.has(r.month));
-  giRenderDashboard("giRegBody", giEntities(recs,"region"), "reg", "ناحیه");
+  const regEnts = giEntities(recs,"region");
+  giAttachTargets(regEnts, "region", months);
+  giRenderDashboard("giRegBody", regEnts, "reg", "ناحیه");
+}
+
+/* ================= TARGETS ENTRY (site manager only) ================= */
+let tmEntry = {emp:"", month:"", };
+let tgEntry = {emp:"", jy:0, jm:0};
+const GI_TARGET_FIELDS = [["dev","تعداد دستگاه"],["tx","تعداد تراکنش"],["amt","مبلغ تراکنش"],["tp","TP"],["ap","AP"],["at","AT"],["inact","تعداد غیرفعال"]];
+
+function renderTargetsEntry(){
+  const holder = document.getElementById("targetsHolder");
+  if(!currentUser.canUpload){ holder.innerHTML = ""; return; }
+  const emps = EMPLOYEES.map(e=>e.name);
+  if(!emps.includes(tmEntry.emp)) tmEntry.emp = emps[0];
+  if(!PERSIAN_MONTHS.includes(tmEntry.month)) tmEntry.month = PERSIAN_MONTHS[Math.max(0,(todayShamsi().jm||1)-1)];
+  if(!emps.includes(tgEntry.emp)) tgEntry.emp = emps[0];
+  const t = todayShamsi();
+  if(!tgEntry.jy){ tgEntry.jy = t.jy; tgEntry.jm = t.jm; }
+  const curM = targetsMarketing.find(x=>x.employee===tmEntry.emp && x.month===tmEntry.month) || {};
+  const gKey = tgEntry.jy+"-"+String(tgEntry.jm).padStart(2,"0");
+  const curG = targetsGeneral.find(x=>x.employee===tgEntry.emp && x.month===gKey) || {};
+  const inp = (id,v)=>`<input type="number" min="0" step="1" id="${id}" value="${v!==undefined && v!==null ? v : ""}">`;
+  const mRows = targetsMarketing.filter(x=>x.month===tmEntry.month);
+  const gRows = targetsGeneral.filter(x=>x.month===gKey);
+  holder.innerHTML = `
+    <div class="section-card"><h3>اهداف بازاریابی</h3>
+      <p class="small-note">پشتیبان و ماه را انتخاب کنید و هدف همان ماه را وارد کنید. هدف هر ناحیه خودکار از جمع اهداف پشتیبان‌هایش به‌دست می‌آید.</p>
+      <div class="form-grid">
+        <div><label>پشتیبان</label><select id="tmEmp">${emps.map(n=>`<option ${n===tmEntry.emp?"selected":""}>${n}</option>`).join("")}</select></div>
+        <div><label>ماه</label><select id="tmMonth">${PERSIAN_MONTHS.map(m=>`<option ${m===tmEntry.month?"selected":""}>${m}</option>`).join("")}</select></div>
+        <div><label>هدف تعداد کارتخوان</label>${inp("tmCount",curM.count)}</div>
+        <div><label>هدف مبلغ (ریال)</label>${inp("tmAmount",curM.amount)}</div>
+        <div><label>هدف تعداد تراکنش</label>${inp("tmTx",curM.tx)}</div>
+      </div>
+      <button class="btn-sm" style="margin-top:12px;" onclick="saveTargetsMarketing()">ذخیره هدف بازاریابی</button>
+      <div id="tmMsg" class="small-note"></div>
+      ${mRows.length ? `<h4 style="margin:14px 0 6px;color:var(--navy);">اهداف ثبت‌شده‌ی ماه ${tmEntry.month}</h4>
+      <table><thead><tr><th>پشتیبان</th><th>ناحیه</th><th>تعداد کارتخوان</th><th>مبلغ</th><th>تعداد تراکنش</th></tr></thead><tbody>
+      ${mRows.map(x=>`<tr><td>${x.employee}</td><td>${regionOfEmployee(x.employee)}</td><td>${giF0(x.count)}</td><td>${giF0(x.amount)}</td><td>${giF0(x.tx)}</td></tr>`).join("")}</tbody></table>` : ""}
+    </div>
+    <div class="section-card"><h3>اهداف منطقه (اطلاعات کلی پشتیبان‌ها)</h3>
+      <p class="small-note">هدف دستگاه، تراکنش، مبلغ، TP، AP، AT و غیرفعال برای هر پشتیبان و ماه. اگر TP/AP/AT را خالی بگذارید از اهداف دستگاه، تراکنش و مبلغ محاسبه می‌شود. برای «غیرفعال» هدف یعنی سقف مجاز (کمتر بهتر است).</p>
+      <div class="form-grid">
+        <div><label>پشتیبان</label><select id="tgEmp">${emps.map(n=>`<option ${n===tgEntry.emp?"selected":""}>${n}</option>`).join("")}</select></div>
+        <div><label>ماه</label><select id="tgMonth">${JALALI_MONTH_NAMES.map((m,i)=>`<option value="${i+1}" ${i+1===tgEntry.jm?"selected":""}>${m}</option>`).join("")}</select></div>
+        <div><label>سال</label><select id="tgYear">${[t.jy-1,t.jy,t.jy+1].map(y=>`<option value="${y}" ${y===tgEntry.jy?"selected":""}>${y}</option>`).join("")}</select></div>
+        <div></div>
+        ${GI_TARGET_FIELDS.map(([k,l])=>`<div><label>هدف ${l}</label>${inp("tg_"+k,curG[k])}</div>`).join("")}
+      </div>
+      <button class="btn-sm" style="margin-top:12px;" onclick="saveTargetsGeneral()">ذخیره هدف منطقه</button>
+      <div id="tgMsg" class="small-note"></div>
+      ${gRows.length ? `<h4 style="margin:14px 0 6px;color:var(--navy);">اهداف ثبت‌شده‌ی ${adMonthLabel(gKey)}</h4>
+      <table><thead><tr><th>پشتیبان</th><th>دستگاه</th><th>تراکنش</th><th>مبلغ</th><th>TP</th><th>AP</th><th>AT</th><th>غیرفعال</th></tr></thead><tbody>
+      ${gRows.map(x=>`<tr><td>${x.employee}</td>${GI_TARGET_FIELDS.map(([k])=>`<td>${x[k]===null||x[k]===undefined?"—":giF0(x[k])}</td>`).join("")}</tr>`).join("")}</tbody></table>` : ""}
+    </div>`;
+  const rm = ()=>{ tmEntry.emp=document.getElementById("tmEmp").value; tmEntry.month=document.getElementById("tmMonth").value; renderTargetsEntry(); };
+  ["tmEmp","tmMonth"].forEach(id=>document.getElementById(id).onchange = rm);
+  const rg = ()=>{ tgEntry.emp=document.getElementById("tgEmp").value; tgEntry.jm=Number(document.getElementById("tgMonth").value); tgEntry.jy=Number(document.getElementById("tgYear").value); renderTargetsEntry(); };
+  ["tgEmp","tgMonth","tgYear"].forEach(id=>document.getElementById(id).onchange = rg);
+}
+async function saveTargetsMarketing(){
+  if(!currentUser.canUpload) return;
+  const emp = document.getElementById("tmEmp").value, month = document.getElementById("tmMonth").value;
+  const num = id => Math.max(0, Math.round(Number(document.getElementById(id).value)||0));
+  const rec = {employee:emp, month, count:num("tmCount"), amount:num("tmAmount"), tx:num("tmTx")};
+  const list = targetsMarketing.filter(x=>!(x.employee===emp && x.month===month)).concat([rec]);
+  const ok = await supaSetAppData("targets_marketing", list);
+  if(ok){ targetsMarketing = list; renderTargetsEntry(); document.getElementById("tmMsg").innerHTML = `<span style="color:var(--good);">✔ هدف ${emp} برای ${month} ذخیره شد.</span>`; }
+  else document.getElementById("tmMsg").innerHTML = `<span style="color:var(--warn);">⚠ ذخیره ناموفق بود.</span>`;
+}
+async function saveTargetsGeneral(){
+  if(!currentUser.canUpload) return;
+  const emp = document.getElementById("tgEmp").value;
+  const jy = Number(document.getElementById("tgYear").value), jm = Number(document.getElementById("tgMonth").value);
+  const month = jy+"-"+String(jm).padStart(2,"0");
+  const rec = {employee:emp, month};
+  GI_TARGET_FIELDS.forEach(([k])=>{ const v = document.getElementById("tg_"+k).value; rec[k] = v==="" ? null : Math.max(0, Math.round(Number(v)||0)); });
+  const list = targetsGeneral.filter(x=>!(x.employee===emp && x.month===month)).concat([rec]);
+  const ok = await supaSetAppData("targets_general", list);
+  if(ok){ targetsGeneral = list; renderTargetsEntry(); document.getElementById("tgMsg").innerHTML = `<span style="color:var(--good);">✔ هدف ${emp} برای ${adMonthLabel(month)} ذخیره شد.</span>`; }
+  else document.getElementById("tgMsg").innerHTML = `<span style="color:var(--warn);">⚠ ذخیره ناموفق بود.</span>`;
+}
+
+// ---- general-info targets lookup ----
+function giTargetFor(names, monthsSet, single){
+  const t = {dev:0, tx:0, amt:0, inact:0, has:false}, rat = {tp:[], ap:[], at:[]};
+  targetsGeneral.forEach(x=>{
+    if(!names.includes(x.employee) || !monthsSet.has(x.month)) return;
+    t.has = true;
+    ["dev","tx","amt","inact"].forEach(k=>{ t[k] += Number(x[k])||0; });
+    ["tp","ap","at"].forEach(k=>{ if(x[k]!==null && x[k]!==undefined && x[k]!=="") rat[k].push(Number(x[k])); });
+  });
+  const mean = a=>a.reduce((s,v)=>s+v,0)/a.length;
+  t.tp = (single && rat.tp.length) ? mean(rat.tp) : (t.dev ? t.tx/t.dev : 0);
+  t.ap = (single && rat.ap.length) ? mean(rat.ap) : (t.dev ? t.amt/t.dev : 0);
+  t.at = (single && rat.at.length) ? mean(rat.at) : (t.tx ? t.amt/t.tx : 0);
+  return t;
+}
+function giAttachTargets(ents, by, monthsSet){
+  ents.forEach(e=>{
+    const names = by==="region" ? (REGIONS[e.name]?REGIONS[e.name].members:[]) : [e.name];
+    e.tgt = giTargetFor(names, monthsSet, by!=="region");
+  });
 }
 
 // ---- manager data entry (inside the upload tab) ----
@@ -3230,18 +3480,48 @@ function arCompute(emps, avgEmps){
   const mc = Math.max(1, new Set(inst.map(r=>r.installMonth).filter(Boolean)).size);
   const ma = Math.max(1, new Set(inst.filter(r=>r.amount).map(r=>r.activityMonth)).size);
   const mt = Math.max(1, new Set(inst.filter(r=>r.transactions).map(r=>r.activityMonth)).size);
-  const T = REGION_TARGET_PER_EMP;
+  const scopesAll = marketingScopeSetsAll();
   const pmList = pmRecords.filter(isPmOrder), colList = pmRecords.filter(isCollectionOrder);
 
   emps.forEach(emp=>{
     const mine = inst.filter(r=>r.employee===emp);
     const count = new Set(mine.map(r=>r.store)).size;
     const amount = mine.reduce((s,r)=>s+(Number(r.amount)||0),0), tx = mine.reduce((s,r)=>s+(Number(r.transactions)||0),0);
-    const ach = {count: count/(T.count*mc)*100, amount: amount/(T.amount*ma)*100, tx: tx/(T.transactions*mt)*100};
-    const mktScore = (Math.min(100,ach.count)+Math.min(100,ach.amount)+Math.min(100,ach.tx))/3;
-    out.emps.push({name:emp, region:regionOfEmployee(emp), mkt:{count,amount,tx,ach,score:mktScore, has:mine.length>0},
+    const tg = marketingTargetFor([emp], scopesAll);
+    const ach = {count: pctOfTarget(count,tg.count), amount: pctOfTarget(amount,tg.amount), tx: pctOfTarget(tx,tg.tx)};
+    const achParts = [ach.count,ach.amount,ach.tx].filter(x=>x!==null);
+    const mktScore = achParts.length ? achParts.reduce((a,x)=>a+Math.min(100,x),0)/achParts.length : null;
+    // general-info targets for the latest registered month
+    const gT = latest ? giTargetFor([emp], new Set([latest]), true) : null;
+    const gE = giOf(emp, latest);
+    const giAch = {}; let giScoreParts = [];
+    if(gT && gT.has && gE){
+      ["dev","tx","amt","tp","ap","at","inact"].forEach(k=>{
+        const def = GI_METRICS.find(m=>m.key===k), tv = Number(gT[k])||0;
+        if(!(tv>0)) return;
+        const act = def.get(gE);
+        giAch[k] = {act, target:tv, pct: act/tv*100};
+        giScoreParts.push(k==="inact" ? (act<=tv ? 100 : tv/act*100) : Math.min(100, act/tv*100));
+      });
+    }
+    out.emps.push({name:emp, region:regionOfEmployee(emp), tg, mkt:{count,amount,tx,ach,score:mktScore, has:mktScore!==null, hasData:mine.length>0},
+      giTg:{has:giScoreParts.length>0, ach:giAch, score: giScoreParts.length ? giScoreParts.reduce((a,x)=>a+x,0)/giScoreParts.length : null},
       pm:arProcessStats(pmList,emp), col:arProcessStats(colList,emp), gi:giOf(emp,latest), giPrev:prevM?giOf(emp,prevM):null});
   });
+  // ---- daily performance (عملکرد روزانه) ----
+  const dpOf = emp=>{
+    const rs = dailyPerfRecords.filter(r=>r.employee===emp);
+    const days = new Set(rs.map(r=>r.dateIso)).size;
+    const sums = {}; DAILY_INDICATORS.forEach(i=>sums[i.key]=rs.reduce((a,r)=>a+(Number(r[i.key])||0),0));
+    const total = rs.reduce((a,r)=>a+dpSupportTotal(r),0);
+    return {days, total, sums, avgDay: days ? total/days : 0, has: rs.length>0};
+  };
+  out.emps.forEach(e=>{ e.dp = dpOf(e.name); });
+  const teamDp = avgEmps.map(dpOf).filter(x=>x.has);
+  const tDays = teamDp.reduce((a,x)=>a+x.days,0);
+  out.dpAvg = {avgDay: tDays ? teamDp.reduce((a,x)=>a+x.total,0)/tDays : 0, days: teamDp.length ? tDays/teamDp.length : 0,
+    per:{}};
+  DP_SUPPORT_KEYS.forEach(k=>{ out.dpAvg.per[k] = tDays ? teamDp.reduce((a,x)=>a+x.sums[k],0)/tDays : 0; });
   // ---- group averages (for relative strengths / weaknesses) ----
   const withGi = avgEmps.map(n=>giOf(n,latest)).filter(g=>g && g.dev);
   const sum = k=>withGi.reduce((s,g)=>s+g[k],0);
@@ -3253,13 +3533,15 @@ function arCompute(emps, avgEmps){
   const tot = (key)=>{ const t = out.emps.reduce((s,e)=>s+e[key].total,0), sc = out.emps.reduce((s,e)=>s+e[key].success,0); return {total:t, success:sc, pct:t?sc/t*100:null}; };
   out.pm = tot("pm"); out.col = tot("col");
   const mkts = out.emps.filter(e=>e.mkt.has);
+  const gts = out.emps.filter(e=>e.giTg && e.giTg.has);
+  out.giTgScore = gts.length ? gts.reduce((a,e)=>a+e.giTg.score,0)/gts.length : null;
   out.mktScore = mkts.length ? mkts.reduce((s,e)=>s+e.mkt.score,0)/mkts.length : null;
   out.giScore = out.avg.dev ? 100-out.avg.inactPct : null;
   out.mktMonths = {mc,ma,mt};
   return out;
 }
 
-function arEmployeeInsights(e, avg){
+function arEmployeeInsights(e, avg, dpAvg){
   const strong = [], weak = [], rec = [];
   const g = e.gi, gp = e.giPrev;
   // general info
@@ -3291,10 +3573,35 @@ function arEmployeeInsights(e, avg){
     else if(p.pct < AR_WEAK){ weak.push(`${label}: فقط ${ar0(p.pct)}٪ انجام شده و ${ar0(p.left)} مورد باقی مانده`); rec.push(`برنامه‌ی زمان‌بندی‌شده برای تکمیل ${ar0(p.left)} مورد ${label} باقی‌مانده و گزارش هفتگی پیشرفت`); }
     else weak.push(`${label}: ${ar0(p.pct)}٪ انجام شده؛ ${ar0(p.left)} مورد هنوز باقی است`);
   });
+  // daily performance
+  if(e.dp && e.dp.has && dpAvg && dpAvg.avgDay){
+    const r = e.dp.avgDay/dpAvg.avgDay;
+    if(r >= 1.1) strong.push(`عملکرد روزانه: میانگین ${ar0(e.dp.avgDay)} فرآیند پشتیبانی در روز (${ar0(r*100)}٪ میانگین گروه)`);
+    else if(r <= 0.8){ weak.push(`عملکرد روزانه: میانگین ${ar0(e.dp.avgDay)} فرآیند در روز، پایین‌تر از میانگین گروه (${ar0(dpAvg.avgDay)})`); rec.push("بررسی علت کم‌بودن تعداد کار روزانه و تعیین هدف روزانه مشخص"); }
+    const lab = {pm:"PM", em:"EM", install:"نصب", collectionRequired:"جمع‌آوری"};
+    DP_SUPPORT_KEYS.forEach(k=>{
+      const mine = e.dp.days ? e.dp.sums[k]/e.dp.days : 0, avg = dpAvg.per[k]||0;
+      if(avg>0 && mine <= avg*0.6) weak.push(`روزانه ${lab[k]}: ${adF1(mine)} در روز در برابر میانگین گروه ${adF1(avg)}`);
+      else if(avg>0 && mine >= avg*1.4) strong.push(`روزانه ${lab[k]}: ${adF1(mine)} در روز، بالاتر از میانگین گروه (${adF1(avg)})`);
+    });
+    if(dpAvg.days && e.dp.days <= dpAvg.days*0.6){ weak.push(`فقط ${ar0(e.dp.days)} روز عملکرد ثبت کرده (میانگین گروه ${ar0(dpAvg.days)} روز)`); rec.push("پیگیری ثبت منظم عملکرد روزانه"); }
+  }else if(e.dp && !e.dp.has){ weak.push("عملکرد روزانه‌ای برای او ثبت نشده است"); }
+  // general-info targets (latest month)
+  if(e.giTg && e.giTg.has){
+    const lab = {dev:"تعداد دستگاه", tx:"تعداد تراکنش", amt:"مبلغ تراکنش", tp:"TP", ap:"AP", at:"AT", inact:"غیرفعال"};
+    Object.entries(e.giTg.ach).forEach(([k,v])=>{
+      if(k==="inact"){
+        if(v.act<=v.target) strong.push(`غیرفعال در سقف هدف است (${ar0(v.act)} از سقف ${ar0(v.target)})`);
+        else { weak.push(`غیرفعال از سقف هدف بیشتر است (${ar0(v.act)} در برابر ${ar0(v.target)})`); }
+      }else if(v.pct>=100) strong.push(`${lab[k]} به هدف رسیده (${ar0(v.pct)}٪ هدف)`);
+      else if(v.pct<70){ weak.push(`${lab[k]} فقط ${ar0(v.pct)}٪ هدف است (کسری ${ar0(v.target-v.act)})`); }
+    });
+    if(e.giTg.score!==null && e.giTg.score<70) rec.push("بازنگری برنامه‌ی ماه آینده بر اساس شاخص‌های دورافتاده از هدف (اطلاعات کلی)");
+  }
   // marketing
   if(e.mkt.has){
     const a = e.mkt.ach;
-    const parts = `تعداد ${ar0(a.count)}٪ ، مبلغ ${ar0(a.amount)}٪ ، تراکنش ${ar0(a.tx)}٪ از هدف`;
+    const parts = [["تعداد",a.count],["مبلغ",a.amount],["تراکنش",a.tx]].filter(x=>x[1]!==null).map(x=>`${x[0]} ${ar0(x[1])}٪`).join(" ، ")+" از هدف";
     if(e.mkt.score >= 100) strong.push(`بازاریابی: هدف‌ها محقق شده (${parts})`);
     else if(e.mkt.score < 60){ weak.push(`بازاریابی: دور از هدف (${parts})`); rec.push("تعیین هدف هفتگی بازاریابی و پیگیری منظم؛ بررسی ضعیف‌ترین شاخص بازاریابی"); }
     else weak.push(`بازاریابی: نسبی (${parts})`);
@@ -3310,6 +3617,7 @@ function arRenderResult(holder, d, emps){
     {label:"اطلاعات کلی (فعال‌بودن دستگاه‌ها)", score:d.giScore, note: d.avg.dev ? `${ar0(d.avg.inact)} دستگاه غیرفعال از ${ar0(d.avg.dev)} (ماه ${adMonthLabel(d.latestMonth)})` : "داده ثبت نشده"},
     {label:"PM", score:d.pm.pct, note: d.pm.total ? `${ar0(d.pm.success)} از ${ar0(d.pm.total)} انجام شده` : "داده ثبت نشده"},
     {label:"جمع‌آوری", score:d.col.pct, note: d.col.total ? `${ar0(d.col.success)} از ${ar0(d.col.total)} انجام شده` : "داده ثبت نشده"},
+    {label:"اطلاعات کلی (تحقق اهداف)", score:d.giTgScore, note: d.giTgScore===null ? "هدف ثبت نشده" : "میانگین تحقق دستگاه، تراکنش، مبلغ، TP، AP، AT و غیرفعال"},
     {label:"بازاریابی (تحقق هدف)", score:d.mktScore, note: d.mktScore===null ? "داده ثبت نشده" : `میانگین تحقق تعداد، مبلغ و تراکنش نسبت به هدف`},
   ];
   const ranked = procs.filter(p=>p.score!==null).sort((a,b)=>b.score-a.score);
@@ -3328,6 +3636,7 @@ function arRenderResult(holder, d, emps){
     else lines.push("اطلاعات کلی این ناحیه ثبت نشده است.");
     lines.push(pt ? `PM: ${ar0(ps/pt*100)}٪ انجام شده (${ar0(ps)} از ${ar0(pt)}) — ${ps/pt*100>=AR_GOOD?"عملکرد خوب":ps/pt*100>=AR_WEAK?"عملکرد متوسط و نیازمند تکمیل":"عملکرد ضعیف"}.` : "PM: داده‌ای نیست.");
     lines.push(ct ? `جمع‌آوری: ${ar0(cs/ct*100)}٪ انجام شده (${ar0(cs)} از ${ar0(ct)}) — ${cs/ct*100>=AR_GOOD?"عملکرد خوب":cs/ct*100>=AR_WEAK?"عملکرد متوسط و نیازمند تکمیل":"عملکرد ضعیف"}.` : "جمع‌آوری: داده‌ای نیست.");
+    { const dpe = es.filter(e=>e.dp&&e.dp.has); const dd = dpe.reduce((a,e)=>a+e.dp.days,0); lines.push(dpe.length ? `عملکرد روزانه: مجموع ${ar0(dpe.reduce((a,e)=>a+e.dp.total,0))} فرآیند پشتیبانی (PM، EM، نصب، جمع‌آوری) در ${ar0(dd)} روز-پشتیبان؛ میانگین ${ar0(dd?dpe.reduce((a,e)=>a+e.dp.total,0)/dd:0)} در روز.` : "عملکرد روزانه: داده‌ای ثبت نشده است."); }
     lines.push(mk.length ? `بازاریابی: میانگین تحقق هدف ${ar0(mk.reduce((s,e)=>s+e.mkt.score,0)/mk.length)}٪.` : "بازاریابی: داده‌ای نیست.");
     return `<div class="section-card"><h3>${isSelf ? "وضعیت شما" : `وضعیت ${rn} (${REGIONS[rn]?REGIONS[rn].manager:""})`}</h3><ul style="margin:0;padding-right:20px;line-height:2;font-size:13px;">${lines.map(l=>`<li>${l}</li>`).join("")}</ul></div>`;
   }).join("");
@@ -3339,35 +3648,75 @@ function arRenderResult(holder, d, emps){
   procRec.push({t:"جمع‌آوری", txt: d.col.total ? (colW.length ? `پشتیبان‌های زیر ۵۰٪ انجام: ${colW.join("، ")}. پیشنهاد: اولویت‌بندی موارد جمع‌آوری و هماهنگی مسیر برای بستن موارد باز.` : (d.col.pct>=AR_GOOD ? "جمع‌آوری وضعیت خوبی دارد." : "جمع‌آوری متوسط است؛ برای مواردی که باز مانده برنامه‌ی روزانه تعیین شود.")) : "داده‌ی جمع‌آوری ثبت نشده است."});
   const mkW = d.emps.filter(e=>e.mkt.has && e.mkt.score<60).map(e=>`${e.name} (${ar0(e.mkt.score)}٪)`);
   procRec.push({t:"بازاریابی", txt: d.mktScore===null ? "داده‌ی بازاریابی ثبت نشده است." : (mkW.length ? `دور از هدف: ${mkW.join("، ")}. پیشنهاد: هدف‌گذاری هفتگی و بررسی ضعیف‌ترین شاخص (تعداد، مبلغ یا تراکنش) برای هر نفر.` : "بازاریابی در مسیر تحقق هدف است.")});
+  const dpLow = d.emps.filter(e=>e.dp&&e.dp.has&&d.dpAvg.avgDay&&e.dp.avgDay<=d.dpAvg.avgDay*0.8).map(e=>`${e.name} (${adF1(e.dp.avgDay)} در روز)`);
+  procRec.push({t:"عملکرد روزانه", txt: d.dpAvg.avgDay ? (dpLow.length ? `زیر میانگین گروه (${adF1(d.dpAvg.avgDay)} در روز): ${dpLow.join("، ")}. پیشنهاد: بررسی برنامه‌ی روزانه و موانع میدانی هر نفر.` : "میانگین کار روزانه در همه یکدست و نزدیک به میانگین گروه است.") : "عملکرد روزانه‌ای ثبت نشده است."});
   const ipHigh = d.emps.filter(e=>e.gi&&e.gi.dev&&e.gi.inact/e.gi.dev*100>Math.max(5,d.avg.inactPct*1.25)).map(e=>`${e.name} (${ar0(e.gi.inact/e.gi.dev*100)}٪)`);
   procRec.push({t:"اطلاعات کلی و تراکنش", txt: d.avg.dev ? (ipHigh.length ? `درصد غیرفعال بالاتر از میانگین (${ar0(d.avg.inactPct)}٪): ${ipHigh.join("، ")}. پیشنهاد: پروژه‌ی فعال‌سازی دستگاه‌های غیرفعال و پیگیری ماهانه.` : `غیرفعال‌ها در حد میانگین (${ar0(d.avg.inactPct)}٪) است؛ تمرکز روی افزایش TP و AP.`) : "اطلاعات کلی ثبت نشده است."});
 
+  // ---------- visual helpers ----------
+  const heat = v => v===null||v===undefined ? "#e9ecef" : v>=AR_GOOD ? "#2e7d5b" : v>=AR_WEAK ? "#d9a21b" : "#c0392b";
+  const gauge = (label, v, note)=>`<div style="margin-bottom:9px;"><div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:3px;"><span style="font-weight:700;">${label}</span><span style="color:var(--muted);">${v===null?"—":ar0(v)+"٪"}${note?` · ${note}`:""}</span></div>
+      <div style="height:9px;background:#eef2f6;border-radius:6px;overflow:hidden;"><div style="height:100%;width:${v===null?0:Math.min(100,Math.max(2,v))}%;background:${heat(v)};border-radius:6px;"></div></div></div>`;
+  const dpIdx = e => (e.dp && e.dp.has && d.dpAvg.avgDay) ? Math.min(100, e.dp.avgDay/d.dpAvg.avgDay*100) : null;
+  const scoreOf = e => ({
+    gi: (e.gi && e.gi.dev) ? 100 - e.gi.inact/e.gi.dev*100 : null,
+    pm: e.pm.total ? e.pm.pct : null, col: e.col.total ? e.col.pct : null,
+    mkt: e.mkt.has ? Math.min(100,e.mkt.score) : null, dp: dpIdx(e), gt: (e.giTg && e.giTg.has) ? e.giTg.score : null});
+  const kpi = (label, value, sub, color)=>`<div style="background:linear-gradient(135deg,${color},${color}d9);color:#fff;border-radius:14px;padding:16px 18px;box-shadow:0 6px 16px ${color}33;"><div style="font-size:12px;opacity:.92;font-weight:700;">${label}</div><div style="font-size:28px;font-weight:800;margin:6px 0;">${value}</div><div style="font-size:11.5px;opacity:.9;">${sub}</div></div>`;
+  const kpiCards = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:16px;">
+    ${kpi("پشتیبان‌های تحلیل‌شده", ar0(d.emps.length), regionNames.length+" ناحیه", "#1e3a5f")}
+    ${kpi("انجام PM", d.pm.total?ar0(d.pm.pct)+"٪":"—", d.pm.total?`${ar0(d.pm.success)} از ${ar0(d.pm.total)}`:"داده ندارد", "#2f6fb5")}
+    ${kpi("انجام جمع‌آوری", d.col.total?ar0(d.col.pct)+"٪":"—", d.col.total?`${ar0(d.col.success)} از ${ar0(d.col.total)}`:"داده ندارد", "#7a4fb0")}
+    ${kpi("تحقق اهداف اطلاعات کلی", d.giTgScore===null?"—":ar0(d.giTgScore)+"٪", "میانگین ۷ شاخص", "#0c8599")}
+    ${kpi("تحقق هدف بازاریابی", d.mktScore===null?"—":ar0(d.mktScore)+"٪", "میانگین سه شاخص", "#2e8b57")}
+    ${kpi("دستگاه غیرفعال", d.avg.dev?ar0(d.avg.inactPct)+"٪":"—", d.avg.dev?`${ar0(d.avg.inact)} از ${ar0(d.avg.dev)} دستگاه`:"داده ندارد", "#c0392b")}
+    ${kpi("میانگین کار روزانه", d.dpAvg.avgDay?ar0(d.dpAvg.avgDay):"—", "فرآیند پشتیبانی در روز (هر پشتیبان)", "#c9731a")}
+  </div>`;
+  const heatRows = d.emps.map(e=>{ const sc = scoreOf(e);
+    const cell = v=>`<td style="min-width:110px;"><div style="display:flex;align-items:center;gap:6px;"><div style="flex:1;height:10px;background:#eef2f6;border-radius:6px;overflow:hidden;"><div style="height:100%;width:${v===null?0:Math.min(100,Math.max(3,v))}%;background:${heat(v)};"></div></div><span style="font-size:11.5px;min-width:34px;text-align:left;font-weight:700;color:${heat(v)==="#e9ecef"?"var(--muted)":heat(v)};">${v===null?"—":ar0(v)+"٪"}</span></div></td>`;
+    return `<tr><td><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${fixedColorFor(e.name)||"#999"};margin-left:6px;"></span><strong>${e.name}</strong></td>${cell(sc.gi)}${cell(sc.pm)}${cell(sc.col)}${cell(sc.mkt)}${cell(sc.gt)}${cell(sc.dp)}</tr>`; }).join("");
+  const heatTable = `<div class="section-card"><h3>نقشه‌ی حرارتی عملکرد (هر پشتیبان در هر فرآیند)</h3>
+    <table><thead><tr><th>پشتیبان</th><th>فعال‌بودن دستگاه‌ها</th><th>PM</th><th>جمع‌آوری</th><th>تحقق هدف بازاریابی</th><th>تحقق هدف اطلاعات کلی</th><th>عملکرد روزانه (نسبت به میانگین گروه)</th></tr></thead><tbody>${heatRows}</tbody></table>
+    <div style="display:flex;gap:14px;margin-top:10px;font-size:11.5px;color:var(--muted);"><span><b style="color:#2e7d5b;">■</b> خوب (≥${AR_GOOD}٪)</span><span><b style="color:#d9a21b;">■</b> متوسط (${AR_WEAK}–${AR_GOOD}٪)</span><span><b style="color:#c0392b;">■</b> ضعیف (&lt;${AR_WEAK}٪)</span></div></div>`;
+  const dpCard = `<div class="section-card"><h3>عملکرد روزانه — میانگین فرآیند پشتیبانی در روز</h3><div id="arDpChart"></div>
+      <p class="small-note">PM، EM، نصب و جمع‌آوری ثبت‌شده در «عملکرد روزانه» تقسیم بر روزهای ثبت‌شده‌ی هر پشتیبان؛ میانگین گروه ${ar0(d.dpAvg.avgDay)} در روز است.</p></div>`;
+
   const empCards = d.emps.map(e=>{
-    const ins = arEmployeeInsights(e, d.avg);
-    const li = a=>a.length ? `<ul style="margin:4px 0 0;padding-right:20px;line-height:1.9;font-size:12.5px;">${a.map(x=>`<li>${x}</li>`).join("")}</ul>` : `<div style="font-size:12.5px;color:var(--muted);">موردی دیده نشد.</div>`;
-    return `<div class="section-card"><h3>${e.name} <span style="font-size:12px;color:var(--muted);font-weight:500;">(${e.region})</span></h3>
-      <div style="display:flex;gap:14px;flex-wrap:wrap;">
-        <div style="flex:1;min-width:240px;"><strong style="color:var(--good);">نقاط قوت</strong>${li(ins.strong)}</div>
-        <div style="flex:1;min-width:240px;"><strong style="color:var(--warn);">نقاط ضعف</strong>${li(ins.weak)}</div>
-      </div>
-      <div style="margin-top:10px;padding:10px 12px;background:var(--navy-pale);border-radius:9px;font-size:12.5px;"><strong style="color:var(--navy);">پیشنهاد مدیریتی:</strong> ${ins.rec.length ? ins.rec.join("؛ ") : "—"}</div>
-    </div>`;
+    const ins = arEmployeeInsights(e, d.avg, d.dpAvg);
+    const sc = scoreOf(e);
+    const li = (a,c)=>a.length ? `<ul style="margin:6px 0 0;padding-right:20px;line-height:1.9;font-size:12.5px;">${a.map(x=>`<li>${x}</li>`).join("")}</ul>` : `<div style="font-size:12.5px;color:var(--muted);margin-top:6px;">موردی دیده نشد.</div>`;
+    const col = fixedColorFor(e.name) || "#1e3a5f";
+    return `<div class="section-card" style="padding:0;overflow:hidden;">
+      <div style="background:${col};color:#fff;padding:12px 18px;display:flex;justify-content:space-between;align-items:center;"><strong style="font-size:16px;">${e.name}</strong><span style="font-size:12px;opacity:.9;">${e.region}</span></div>
+      <div style="padding:16px 18px;">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:18px;">
+          <div>${gauge("فعال‌بودن دستگاه‌ها", sc.gi, e.gi&&e.gi.dev?`${ar0(e.gi.inact)} غیرفعال`:"")}${gauge("PM", sc.pm, e.pm.total?`${ar0(e.pm.left)} مانده`:"")}${gauge("جمع‌آوری", sc.col, e.col.total?`${ar0(e.col.left)} مانده`:"")}${gauge("بازاریابی (تحقق هدف)", sc.mkt, "")}${gauge("اطلاعات کلی (تحقق هدف)", sc.gt, "")}${gauge("عملکرد روزانه", sc.dp, e.dp&&e.dp.has?`${adF1(e.dp.avgDay)} در روز`:"")}</div>
+          <div><strong style="color:var(--good);">نقاط قوت</strong>${li(ins.strong)}</div>
+          <div><strong style="color:var(--warn);">نقاط ضعف</strong>${li(ins.weak)}</div>
+        </div>
+        <div style="margin-top:12px;padding:10px 14px;background:var(--navy-pale);border-radius:10px;font-size:12.5px;border-right:4px solid ${col};"><strong style="color:var(--navy);">پیشنهاد مدیریتی:</strong> ${ins.rec.length ? ins.rec.join("؛ ") : "—"}</div>
+      </div></div>`;
   }).join("");
 
   holder.innerHTML = `
-    <div class="notice">${isSelf ? "قوت و ضعف شما نسبت به میانگین هم‌تیمی‌های ناحیه‌ی خودتان سنجیده می‌شود. " : ""}تحلیل بر اساس داده‌های فعلی سامانه ساخته شد. اطلاعات کلی: آخرین ماه ثبت‌شده${d.latestMonth?` (${adMonthLabel(d.latestMonth)})`:""}${d.prevMonth?` در مقایسه با ${adMonthLabel(d.prevMonth)}`:""}. PM و جمع‌آوری: درصد انجام (≥${AR_GOOD}٪ خوب، کمتر از ${AR_WEAK}٪ ضعیف). بازاریابی: تحقق هدف ماهانه (۴۰ مورد، ۱۰۰ میلیارد ریال، ۱۰٬۰۰۰ تراکنش به ازای هر پشتیبان).</div>
-    ${regionCards}
-    <div class="section-card"><h3>مقایسه‌ی فرآیندها</h3>
-      <div id="arProcChart"></div>
-      <ul style="margin:10px 0 0;padding-right:20px;line-height:2;font-size:13px;">
-        ${ranked.length>=2 ? `<li><strong style="color:var(--good);">بهترین فرآیند:</strong> ${best.label} (${ar0(best.score)}٪) — ${best.note}</li><li><strong style="color:var(--warn);">ضعیف‌ترین فرآیند:</strong> ${worst.label} (${ar0(worst.score)}٪) — ${worst.note}</li>` : `<li>برای مقایسه حداقل دو فرآیند باید داده داشته باشند.</li>`}
-        ${procs.filter(p=>p.score===null).map(p=>`<li style="color:var(--muted);">${p.label}: داده ثبت نشده</li>`).join("")}
-      </ul>
+    ${kpiCards}
+    ${heatTable}
+    <div class="grid-2" style="grid-template-columns:1fr 1fr;">
+      <div class="section-card"><h3>مقایسه‌ی فرآیندها</h3>
+        <div id="arProcChart"></div>
+        <ul style="margin:10px 0 0;padding-right:20px;line-height:2;font-size:13px;">
+          ${ranked.length>=2 ? `<li><strong style="color:var(--good);">بهترین فرآیند:</strong> ${best.label} (${ar0(best.score)}٪) — ${best.note}</li><li><strong style="color:var(--warn);">ضعیف‌ترین فرآیند:</strong> ${worst.label} (${ar0(worst.score)}٪) — ${worst.note}</li>` : `<li>برای مقایسه حداقل دو فرآیند باید داده داشته باشند.</li>`}
+          ${procs.filter(p=>p.score===null).map(p=>`<li style="color:var(--muted);">${p.label}: داده ثبت نشده</li>`).join("")}
+        </ul></div>
+      ${dpCard}
     </div>
+    <div class="notice">${isSelf ? "قوت و ضعف شما نسبت به میانگین هم‌تیمی‌های ناحیه‌ی خودتان سنجیده می‌شود. " : ""}تحلیل بر اساس داده‌های فعلی سامانه ساخته شد. اطلاعات کلی: آخرین ماه ثبت‌شده${d.latestMonth?` (${adMonthLabel(d.latestMonth)})`:""}${d.prevMonth?` در مقایسه با ${adMonthLabel(d.prevMonth)}`:""}. PM و جمع‌آوری: درصد انجام (≥${AR_GOOD}٪ خوب، کمتر از ${AR_WEAK}٪ ضعیف). بازاریابی و اطلاعات کلی: تحقق نسبت به اهدافی که مدیر سایت وارد کرده است (اگر هدفی ثبت نشده باشد «هدف ثبت نشده» نمایش داده می‌شود). عملکرد روزانه: همه‌ی روزهای ثبت‌شده.</div>
+    ${regionCards}
     <div class="section-card"><h3>پیشنهاد مدیریتی برای هر فرآیند</h3>
       <table><tbody>${procRec.map(r=>`<tr><td style="width:150px;"><strong>${r.t}</strong></td><td>${r.txt}</td></tr>`).join("")}</tbody></table></div>
     <h3 style="margin:18px 0 10px;color:var(--navy);">تحلیل هر پشتیبان</h3>
     ${empCards}`;
+  chartBars("arDpChart", d.emps.filter(e=>e.dp&&e.dp.has).map(e=>({label:e.name, value:Number(e.dp.avgDay.toFixed(1)), color:fixedColorFor(e.name)||"#4472a8"})).sort((a,b)=>b.value-a.value), {formatter:v=>adF1(v)});
   chartBars("arProcChart", ranked.map(p=>({label:p.label, value:Math.round(p.score), color:p.score>=AR_GOOD?"#2e7d5b":p.score>=AR_WEAK?"#c9a227":"#c0392b"})), {formatter:v=>v+"٪", maxValue:100});
 }
 
@@ -3600,6 +3949,163 @@ function adRenderReport(content, data){
   });
 }
 
+
+/* ================= MARKETING ANALYSIS (اجرای تحلیل) — data-driven dashboard ================= */
+let maState = {emps:new Set(), ran:false};
+const MA_G = 100, MA_W = 70; // achievement % : >=100 reached, <70 weak
+function maScopeEmployees(){
+  const allowed = allowedDailyPerfEmployees();
+  return maState.emps.size ? allowed.filter(n=>maState.emps.has(n)) : allowed;
+}
+function maCompute(emps){
+  const inst = records.filter(r=>r.terminalStatus==="نصب شده" && emps.includes(r.employee));
+  const scopes = marketingScopeSetsAll();
+  const months = PERSIAN_MONTHS.filter(m=>new Set([...scopes.count,...scopes.amount,...scopes.tx]).has(m));
+  const perEmp = emps.map(emp=>{
+    const mine = inst.filter(r=>r.employee===emp);
+    const stores = new Set(mine.map(uniqueKey));
+    const amount = mine.reduce((a,r)=>a+(Number(r.amount)||0),0), tx = mine.reduce((a,r)=>a+(Number(r.transactions)||0),0);
+    const tg = marketingTargetFor([emp], scopes);
+    const ach = {count:pctOfTarget(stores.size,tg.count), amount:pctOfTarget(amount,tg.amount), tx:pctOfTarget(tx,tg.tx)};
+    const all = records.filter(r=>r.employee===emp);
+    const allKeys = new Set(all.map(uniqueKey));
+    const retKeys = new Set(all.filter(r=>RETURN_STATUSES.includes(r.terminalStatus)).map(uniqueKey));
+    const gprs = new Set(), gprsBlocked = new Set();
+    mine.forEach(r=>{ if((r.channel||"").toUpperCase().includes("GPRS")){ gprs.add(uniqueKey(r)); if(isBlockedVal(r.blockedStatus)) gprsBlocked.add(uniqueKey(r)); } });
+    const byStore = {}; mine.forEach(r=>{ byStore[r.store] = (byStore[r.store]||0)+(Number(r.amount)||0); });
+    const topStore = Object.entries(byStore).sort((a,b)=>b[1]-a[1])[0];
+    const perMonthCount = {}, perMonthAmount = {};
+    months.forEach(m=>{ perMonthCount[m] = new Set(mine.filter(r=>r.installMonth===m).map(uniqueKey)).size; perMonthAmount[m] = mine.filter(r=>r.activityMonth===m).reduce((a,r)=>a+(Number(r.amount)||0),0); });
+    return {name:emp, region:regionOfEmployee(emp), count:stores.size, amount, tx, tg, ach, ...calcRatios(amount,tx,stores.size),
+      returns:retKeys.size, returnRate: allKeys.size ? retKeys.size/allKeys.size*100 : 0, totalKeys:allKeys.size,
+      gprsTotal:gprs.size, gprsBlockedPct: gprs.size ? gprsBlocked.size/gprs.size*100 : null,
+      topShare: (topStore && amount) ? topStore[1]/amount*100 : 0, topStoreName: topStore?topStore[0]:"", perMonthCount, perMonthAmount};
+  });
+  const T = perEmp.reduce((a,e)=>({count:a.count+e.count, amount:a.amount+e.amount, tx:a.tx+e.tx, tc:a.tc+e.tg.count, ta:a.ta+e.tg.amount, tt:a.tt+e.tg.tx, ret:a.ret+e.returns, keys:a.keys+e.totalKeys}),{count:0,amount:0,tx:0,tc:0,ta:0,tt:0,ret:0,keys:0});
+  const channels = {}; const banks = {}, sectors = {};
+  const seen = new Set();
+  inst.forEach(r=>{
+    const k = uniqueKey(r);
+    if(!seen.has(k)){ seen.add(k); const c = r.channel||"نامشخص"; channels[c]=(channels[c]||0)+1; }
+    if(r.bank) banks[r.bank]=(banks[r.bank]||0)+(Number(r.amount)||0);
+    if(r.sector) sectors[r.sector]=(sectors[r.sector]||0)+(Number(r.amount)||0);
+  });
+  const top = (o,n)=>Object.entries(o).sort((a,b)=>b[1]-a[1]).slice(0,n);
+  return {emps:perEmp, T, months, channels, banks:top(banks,6), sectors:top(sectors,6), scopes};
+}
+function maInsights(e, avg){
+  const strong=[], weak=[], rec=[];
+  const lab = {count:"تعداد کارتخوان", amount:"مبلغ", tx:"تعداد تراکنش"};
+  Object.entries(e.ach).forEach(([k,v])=>{
+    if(v===null) return;
+    const gap = k==="amount" ? e.tg.amount-e.amount : (k==="tx" ? e.tg.tx-e.tx : e.tg.count-e.count);
+    if(v>=MA_G) strong.push(`${lab[k]} به هدف رسیده (${ar0(v)}٪ هدف)`);
+    else if(v<MA_W){ weak.push(`${lab[k]} فقط ${ar0(v)}٪ هدف است (کسری ${ar0(gap)})`); rec.push(`برنامه‌ی جبرانی برای ${lab[k]}: تقسیم کسری ${ar0(gap)} بر روزهای کاری باقی‌مانده`); }
+    else weak.push(`${lab[k]} ${ar0(v)}٪ هدف — نزدیک ولی هنوز کسری ${ar0(gap)}`);
+  });
+  if(avg.TP && e.TP >= avg.TP*1.1) strong.push(`TP بالاتر از میانگین گروه (${ar0(e.TP)} در برابر ${ar0(avg.TP)})`);
+  else if(avg.TP && e.TP <= avg.TP*0.8){ weak.push(`TP پایین‌تر از میانگین گروه (${ar0(e.TP)} در برابر ${ar0(avg.TP)})`); rec.push("پیگیری استفاده‌ی واقعی پذیرنده‌ها از دستگاه برای افزایش تراکنش هر دستگاه"); }
+  if(avg.AP && e.AP >= avg.AP*1.1) strong.push(`AP بالاتر از میانگین گروه (${ar0(e.AP)})`);
+  else if(avg.AP && e.AP <= avg.AP*0.8){ weak.push(`AP پایین‌تر از میانگین گروه (${ar0(e.AP)} در برابر ${ar0(avg.AP)})`); rec.push("هدف‌گیری پذیرنده‌هایی با حجم فروش بالاتر"); }
+  if(e.totalKeys && e.returnRate > Math.max(5, avg.returnRate*1.5)){ weak.push(`نرخ مرجوعی ${ar0(e.returnRate)}٪ (${ar0(e.returns)} مورد؛ میانگین گروه ${ar0(avg.returnRate)}٪)`); rec.push("بررسی علت مرجوعی‌ها (مدارک، شبا، کدپستی) و کنترل مدارک پیش از ثبت"); }
+  else if(e.totalKeys && e.returnRate < avg.returnRate*0.6) strong.push(`نرخ مرجوعی پایین (${ar0(e.returnRate)}٪)`);
+  if(e.gprsBlockedPct!==null && avg.gprsBlockedPct!==null){
+    if(e.gprsBlockedPct >= avg.gprsBlockedPct+10) strong.push(`درصد مسدودی GPRS بالاتر از میانگین (${ar0(e.gprsBlockedPct)}٪)`);
+    else if(e.gprsBlockedPct <= avg.gprsBlockedPct-10){ weak.push(`درصد مسدودی GPRS پایین‌تر از میانگین (${ar0(e.gprsBlockedPct)}٪ در برابر ${ar0(avg.gprsBlockedPct)}٪)`); rec.push("پیگیری دریافت ودیعه/مسدودی برای دستگاه‌های GPRS"); }
+  }
+  if(e.topShare >= 40){ weak.push(`وابستگی بالا: ${ar0(e.topShare)}٪ مبلغ از یک پذیرنده (${e.topStoreName})`); rec.push("متنوع‌سازی پذیرنده‌ها برای کاهش ریسک وابستگی"); }
+  const ms = Object.keys(e.perMonthCount);
+  if(ms.length>=2){
+    const last = e.perMonthCount[ms[ms.length-1]], prev = e.perMonthCount[ms[ms.length-2]];
+    if(prev>0 && last <= prev*0.8) weak.push(`تعداد بازاریابی ماه آخر (${ar0(last)}) نسبت به ماه قبل (${ar0(prev)}) کاهش دارد`);
+    else if(prev>0 && last >= prev*1.2) strong.push(`تعداد بازاریابی ماه آخر (${ar0(last)}) نسبت به ماه قبل (${ar0(prev)}) رشد دارد`);
+  }
+  if(!e.tg.has) rec.push("برای این پشتیبان هدف ثبت نشده؛ مدیر سایت اهداف را در تب شاخص رتبه‌بندی وارد کند");
+  if(!weak.length && !rec.length) rec.push("روند خوب است؛ ادامه‌ی همین روش و الگوبرداری سایر همکاران");
+  return {strong, weak, rec};
+}
+function maRender(content, d){
+  const T = d.T, emps = d.emps;
+  const rt = calcRatios(T.amount, T.tx, T.count);
+  const avg = {TP:rt.TP, AP:rt.AP, returnRate: T.keys ? T.ret/T.keys*100 : 0,
+    gprsBlockedPct: (()=>{ const g = emps.filter(e=>e.gprsBlockedPct!==null); const tot = g.reduce((a,e)=>a+e.gprsTotal,0); return tot ? g.reduce((a,e)=>a+e.gprsBlockedPct*e.gprsTotal/100,0)/tot*100 : null; })()};
+  const heat = v => v===null||v===undefined ? "#e9ecef" : v>=MA_G ? "#2e7d5b" : v>=MA_W ? "#d9a21b" : "#c0392b";
+  const bar = v => `<div style="display:flex;align-items:center;gap:6px;"><div style="flex:1;height:10px;background:#eef2f6;border-radius:6px;overflow:hidden;"><div style="height:100%;width:${v===null?0:Math.min(100,Math.max(3,v))}%;background:${heat(v)};"></div></div><span style="font-size:11.5px;min-width:36px;font-weight:800;color:${v===null?"var(--muted)":heat(v)};">${v===null?"—":ar0(v)+"٪"}</span></div>`;
+  const gauge = (label, v, note)=>`<div style="margin-bottom:9px;"><div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:3px;"><span style="font-weight:700;">${label}</span><span style="color:var(--muted);">${v===null?"هدف ثبت نشده":ar0(v)+"٪"}${note?" · "+note:""}</span></div><div style="height:9px;background:#eef2f6;border-radius:6px;overflow:hidden;"><div style="height:100%;width:${v===null?0:Math.min(100,Math.max(2,v))}%;background:${heat(v)};"></div></div></div>`;
+  const rank = [...emps].sort((a,b)=>b.amount-a.amount);
+  const withScore = emps.map(e=>{ const p=[e.ach.count,e.ach.amount,e.ach.tx].filter(x=>x!==null); return {...e, score:p.length?p.reduce((a,x)=>a+Math.min(100,x),0)/p.length:null}; });
+  const scored = withScore.filter(e=>e.score!==null).sort((a,b)=>b.score-a.score);
+  const kpis = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin-bottom:16px;">
+    ${tgtCardHtml({label:"تعداد کارتخوان بازاریابی‌شده", actual:T.count, target:T.tc, color:"#2f6fb5"})}
+    ${tgtCardHtml({label:"مبلغ بازاریابی (ریال)", actual:T.amount, target:T.ta, color:"#2e8b57"})}
+    ${tgtCardHtml({label:"تعداد تراکنش", actual:T.tx, target:T.tt, color:"#7a4fb0"})}
+    ${tgtCardHtml({label:"TP (تراکنش ÷ بازاریابی)", actual:rt.TP, target:null, color:"#c9731a"})}
+    ${tgtCardHtml({label:"AP (مبلغ ÷ بازاریابی)", actual:rt.AP, target:null, color:"#0c8599"})}
+    ${tgtCardHtml({label:"AT (مبلغ ÷ تراکنش)", actual:rt.AT, target:null, color:"#a61e4d"})}
+    ${tgtCardHtml({label:"نرخ مرجوعی", actual:Math.round(avg.returnRate), target:null, color:"#c0392b", fmt:v=>Math.round(v).toLocaleString("fa-IR")+"٪"})}
+  </div>`;
+  const heatRows = withScore.map(e=>`<tr><td><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${fixedColorFor(e.name)||"#999"};margin-left:6px;"></span><strong>${e.name}</strong></td><td style="min-width:120px;">${bar(e.ach.count)}</td><td style="min-width:120px;">${bar(e.ach.amount)}</td><td style="min-width:120px;">${bar(e.ach.tx)}</td><td>${fmtNum(e.TP)}</td><td>${fmtNum(e.AP)}</td><td style="color:${e.returnRate>Math.max(5,avg.returnRate*1.5)?"#c0392b":"inherit"};font-weight:700;">${ar0(e.returnRate)}٪</td><td>${e.gprsBlockedPct===null?"—":ar0(e.gprsBlockedPct)+"٪"}</td></tr>`).join("");
+  const cards = withScore.map(e=>{
+    const ins = maInsights(e, avg), col = fixedColorFor(e.name)||"#1e3a5f";
+    const li = a=>a.length ? `<ul style="margin:6px 0 0;padding-right:20px;line-height:1.9;font-size:12.5px;">${a.map(x=>`<li>${x}</li>`).join("")}</ul>` : `<div style="font-size:12.5px;color:var(--muted);margin-top:6px;">موردی دیده نشد.</div>`;
+    return `<div class="section-card" style="padding:0;overflow:hidden;"><div style="background:${col};color:#fff;padding:12px 18px;display:flex;justify-content:space-between;"><strong style="font-size:16px;">${e.name}</strong><span style="font-size:12px;opacity:.9;">${e.region} · ${fmtNum(e.count)} کارتخوان</span></div>
+      <div style="padding:16px 18px;"><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:18px;">
+        <div>${gauge("تعداد کارتخوان", e.ach.count, e.tg.count?`هدف ${ar0(e.tg.count)}`:"")}${gauge("مبلغ", e.ach.amount, "")}${gauge("تعداد تراکنش", e.ach.tx, "")}</div>
+        <div><strong style="color:var(--good);">نقاط قوت</strong>${li(ins.strong)}</div><div><strong style="color:var(--warn);">نقاط ضعف</strong>${li(ins.weak)}</div></div>
+        <div style="margin-top:12px;padding:10px 14px;background:var(--navy-pale);border-radius:10px;font-size:12.5px;border-right:4px solid ${col};"><strong style="color:var(--navy);">پیشنهاد مدیریتی:</strong> ${ins.rec.length?ins.rec.join("؛ "):"—"}</div></div></div>`;
+  }).join("");
+  const risks = [];
+  withScore.filter(e=>e.topShare>=40).forEach(e=>risks.push(`${e.name}: ${ar0(e.topShare)}٪ مبلغ از یک پذیرنده`));
+  withScore.filter(e=>e.totalKeys && e.returnRate>Math.max(5,avg.returnRate*1.5)).forEach(e=>risks.push(`${e.name}: نرخ مرجوعی ${ar0(e.returnRate)}٪`));
+  const summary = `<div class="section-card"><h3>جمع‌بندی و پیشنهاد مدیریتی</h3><ul style="margin:0;padding-right:20px;line-height:2.1;font-size:13px;">
+    ${scored.length ? `<li><strong style="color:var(--good);">بهترین تحقق هدف:</strong> ${scored[0].name} (${ar0(scored[0].score)}٪)</li><li><strong style="color:var(--warn);">کم‌ترین تحقق هدف:</strong> ${scored[scored.length-1].name} (${ar0(scored[scored.length-1].score)}٪)</li>` : `<li>هدف بازاریابی برای پشتیبان‌ها ثبت نشده است؛ مدیر سایت در تب «شاخص رتبه‌بندی ← اهداف بازاریابی» وارد کند.</li>`}
+    <li>بیشترین مبلغ بازاریابی: ${rank[0]?rank[0].name+" ("+fmtMoney(rank[0].amount)+")":"—"}</li>
+    <li>${T.tc>0?`مجموع کسری/مازاد تعداد کارتخوان نسبت به هدف: ${T.count>=T.tc?"مازاد ":"کسری "}${ar0(Math.abs(T.count-T.tc))}`:"هدف کل تعداد ثبت نشده"}</li>
+    ${risks.length ? `<li style="color:var(--warn);">ریسک‌ها: ${risks.join("؛ ")}</li>` : `<li style="color:var(--good);">ریسک ویژه‌ای (وابستگی به یک پذیرنده یا مرجوعی بالا) دیده نشد.</li>`}
+  </ul></div>`;
+  content.innerHTML = `${kpis}
+    <div class="section-card"><h3>نقشه‌ی حرارتی تحقق اهداف بازاریابی</h3><table><thead><tr><th>پشتیبان</th><th>تحقق تعداد</th><th>تحقق مبلغ</th><th>تحقق تراکنش</th><th>TP</th><th>AP</th><th>نرخ مرجوعی</th><th>مسدودی GPRS</th></tr></thead><tbody>${heatRows}</tbody></table>
+      <div style="display:flex;gap:14px;margin-top:10px;font-size:11.5px;color:var(--muted);"><span><b style="color:#2e7d5b;">■</b> رسیده (≥۱۰۰٪)</span><span><b style="color:#d9a21b;">■</b> نزدیک (۷۰–۱۰۰٪)</span><span><b style="color:#c0392b;">■</b> دور از هدف (&lt;۷۰٪)</span></div></div>
+    <div class="grid-2" style="grid-template-columns:1fr 1fr;"><div class="section-card"><h3>روند ماهانه‌ی تعداد بازاریابی (واقعی و هدف)</h3><div id="maTrendCount"></div></div><div class="section-card"><h3>روند ماهانه‌ی مبلغ (واقعی و هدف)</h3><div id="maTrendAmount"></div></div></div>
+    <div class="grid-2" style="grid-template-columns:1fr 1fr 1fr;"><div class="section-card"><h3>ترکیب بستر ارتباطی</h3><div id="maChannel"></div></div><div class="section-card"><h3>بانک‌های برتر (مبلغ)</h3><div id="maBanks"></div></div><div class="section-card"><h3>صنف‌های برتر (مبلغ)</h3><div id="maSectors"></div></div></div>
+    ${summary}
+    <h3 style="margin:18px 0 10px;color:var(--navy);">تحلیل هر پشتیبان</h3>${cards}`;
+  const ml = d.months.map(m=>m);
+  const names = emps.map(e=>e.name);
+  const tCount = ml.map(m=>marketingTargetFor(names,{count:new Set([m]),amount:new Set(),tx:new Set()}).count);
+  const tAmount = ml.map(m=>marketingTargetFor(names,{count:new Set(),amount:new Set([m]),tx:new Set()}).amount);
+  const lineSeries = (key, tg)=>{ const s=[{name:"واقعی", values:ml.map(m=>emps.reduce((a,e)=>a+e[key][m],0)), color:"#1e3a5f"}]; if(tg.some(v=>v>0)) s.push({name:"هدف", values:tg, color:"#e8590c", dash:true}); return s; };
+  chartLine("maTrendCount", ml, lineSeries("perMonthCount", tCount), {height:240});
+  chartLine("maTrendAmount", ml, lineSeries("perMonthAmount", tAmount), {height:240});
+  chartPie("maChannel", Object.entries(d.channels).map(([k,v])=>({label:k, value:v})), {fmt:ar0, pctDigits:0});
+  chartBars("maBanks", d.banks.map(([k,v])=>({label:k, value:v})), {formatter:ar0, color:"#4472a8"});
+  chartBars("maSectors", d.sectors.map(([k,v])=>({label:k, value:v})), {formatter:ar0, color:"#2e8b57"});
+}
+function renderMarketingAnalysis(content, tier){
+  const isMgr = tier!=="employee";
+  const holderId = "maControls";
+  content.innerHTML = `<div class="section-card"><h3>تحلیل بازاریابی</h3><div id="${holderId}"></div></div><div id="maResult"></div>`;
+  const h = document.getElementById(holderId);
+  if(isMgr){
+    const allowed = allowedDailyPerfEmployees();
+    const lab = document.createElement("div"); lab.style.cssText="font-size:12px;font-weight:700;color:var(--muted);margin-bottom:6px;"; lab.textContent="پشتیبان (چندانتخابی؛ بدون انتخاب = همه)"; h.appendChild(lab);
+    const w = document.createElement("div"); w.style.cssText="display:flex;flex-wrap:wrap;gap:6px;";
+    w.appendChild(giPill("همه", maState.emps.size===0, ()=>{ maState.emps=new Set(); maState.ran=false; renderMarketingAnalysis(content,tier); }));
+    allowed.forEach(n=>w.appendChild(giPill(n, maState.emps.has(n), ()=>{ const c=new Set(maState.emps); if(c.has(n)) c.delete(n); else c.add(n); maState.emps=c; maState.ran=false; renderMarketingAnalysis(content,tier); })));
+    h.appendChild(w);
+  }else{
+    h.innerHTML = `<div style="font-size:12.5px;color:var(--muted);">تحلیل عملکرد بازاریابی ${currentUser.name}</div>`;
+  }
+  const btn = document.createElement("button"); btn.className="btn-sm"; btn.style.marginTop="14px"; btn.textContent="اجرای تحلیل";
+  btn.onclick = ()=>{ maState.ran = true; renderMarketingAnalysis(content,tier); };
+  h.appendChild(btn);
+  const out = document.getElementById("maResult");
+  if(!maState.ran){ out.innerHTML = `<div class="section-card"><div class="empty-state"><div class="big">📊</div>روی «اجرای تحلیل» بزنید تا تحلیل از داده‌های بازاریابی و اهداف ساخته شود.</div></div>`; return; }
+  const emps = isMgr ? maScopeEmployees() : [currentUser.name];
+  if(!emps.length){ out.innerHTML = `<div class="section-card"><div class="empty-state">پشتیبانی برای تحلیل انتخاب نشده است.</div></div>`; return; }
+  maRender(out, maCompute(emps));
+}
+
 function renderAssistantView(){
   const tier = assistantRoleTier();
   const tabs = ASSISTANT_TABS[tier];
@@ -3619,6 +4125,7 @@ function renderAssistantView(){
   const content = document.getElementById("assistantContent");
   const filtered = applyFilters(records, "assistant");
 
+  if(assistantSubTab==="mkAnalysis"){ pickerCard.style.display = "none"; renderMarketingAnalysis(content, tier); return; }
   if(tier==="employee"){
     pickerCard.style.display = "none";
     renderEmployeeAssistantTab(content, generateEmployeeInsights(currentUser.name, filtered), assistantSubTab);
@@ -5046,6 +5553,47 @@ async function submitDailyPerf(){
 }
 
 /* ---- Report ---- */
+// ---- managerial scorecards + per-indicator ranking for the daily-performance report ----
+let dpRankIndicator = "supportTotal";
+const DP_CARD_COLORS = ["#2f6fb5","#2e8b57","#c9731a","#7a4fb0","#c0392b","#0c8599","#a61e4d","#5c940d","#e67700","#364fc7","#087f5b","#6741d9","#495057","#d6336c","#1098ad"];
+function dpMgrDashboard(rows, content){
+  const holder = document.getElementById("dpMgrDash");
+  if(!rows.length){ holder.innerHTML = ""; return; }
+  const inds = [{key:"supportTotal", label:DP_SUPPORT_TOTAL_LABEL, get:r=>r.total}, ...DAILY_INDICATORS.map(i=>({key:i.key, label:i.label, get:r=>r.sums[i.key]||0, money:i.money}))];
+  const days = new Set(); rows.forEach(r=>r.dates.forEach(d=>days.add(d)));
+  const nDays = Math.max(1, days.size);
+  const card = (ind, i)=>{
+    const total = rows.reduce((a,r)=>a+ind.get(r),0);
+    const best = rows.slice().sort((a,b)=>ind.get(b)-ind.get(a))[0];
+    const col = ind.key==="supportTotal" ? "#1e3a5f" : DP_CARD_COLORS[i%DP_CARD_COLORS.length];
+    const big = ind.key==="supportTotal";
+    return `<div style="grid-column:${big?"span 2":"auto"};background:linear-gradient(135deg,${col} 0%,${col}cc 100%);color:#fff;border-radius:14px;padding:16px 18px;box-shadow:0 6px 16px ${col}33;">
+      <div style="font-size:12px;opacity:.9;margin-bottom:6px;font-weight:700;">${ind.label}</div>
+      <div style="font-size:${big?30:24}px;font-weight:800;line-height:1.2;">${fmtNum(total)}</div>
+      <div style="font-size:11.5px;opacity:.92;margin-top:8px;line-height:1.7;">میانگین روزانه: ${adF1(total/nDays)}${best && ind.get(best)>0 ? `<br>بیشترین: ${best.employee} (${fmtNum(ind.get(best))})` : ""}</div>
+    </div>`;
+  };
+  const sel = inds.find(i=>i.key===dpRankIndicator) || inds[0];
+  const ranked = rows.slice().sort((a,b)=>sel.get(b)-sel.get(a));
+  const sum = ranked.reduce((a,r)=>a+sel.get(r),0) || 1;
+  holder.innerHTML = `
+    <div class="section-card"><h3>داشبورد مدیریتی عملکرد روزانه <span style="font-size:12px;color:var(--muted);font-weight:500;">(${fmtNum(nDays)} روز ثبت‌شده در بازه)</span></h3>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;">${inds.map(card).join("")}</div>
+    </div>
+    <div class="section-card"><h3>رتبه‌بندی بر اساس شاخص</h3>
+      <div class="tab-pill-group" id="dpRankPills"></div>
+      <div class="grid-2" style="grid-template-columns:1.1fr 1fr;">
+        <div><table><thead><tr><th>رتبه</th><th>پشتیبان</th><th>${sel.label}</th><th>سهم از کل</th><th>میانگین روزانه</th></tr></thead><tbody>
+          ${ranked.map((r,i)=>`<tr><td><span class="rank-badge ${i===0?"gold":i===1?"silver":i===2?"bronze":""}">${fmtNum(i+1)}</span></td><td><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${fixedColorFor(r.employee)||"#999"};margin-left:6px;"></span>${r.employee}</td><td><strong>${fmtNum(sel.get(r))}</strong></td><td>${giP0(sel.get(r)/sum*100)}</td><td>${adF1(sel.get(r)/Math.max(1,r.dates.size))}</td></tr>`).join("")}
+        </tbody></table></div>
+        <div id="dpRankChart"></div>
+      </div>
+    </div>`;
+  const pills = document.getElementById("dpRankPills");
+  inds.forEach(i=> pills.appendChild(giPill(i.label, dpRankIndicator===i.key, ()=>{ dpRankIndicator=i.key; dpMgrDashboard(rows, content); })));
+  chartBars("dpRankChart", ranked.map(r=>({label:r.employee, value:sel.get(r), color:fixedColorFor(r.employee)||"#4472a8"})), {formatter:v=>fmtNum(v)});
+}
+
 function renderDpReport(content){
   const allowed = allowedDailyPerfEmployees();
   const isManager = currentUser.role==="manager";
@@ -5087,6 +5635,7 @@ function renderDpReport(content){
         <div><label>تا سال</label><select id="dpToYear">${[t.jy-1,t.jy,t.jy+1].map(y=>`<option value="${y}" ${y===dpDateTo.jy?"selected":""}>${y}</option>`).join("")}</select></div>
       </div>
     </div>
+    <div id="dpMgrDash"></div>
     <div class="section-card">
       <h3>جدول عملکرد</h3>
       <div id="dpReportTableHolder"></div>
@@ -5115,6 +5664,7 @@ function renderDpReport(content){
     <p class="small-note">برای دیدن جزئیات روزانه هر پشتیبان، روی ردیفش کلیک کنید.</p>` : `<div class="empty-state">داده‌ای در این بازه موجود نیست.</div>`;
 
   window.__dpReportFiltered = filtered;
+  dpMgrDashboard(rows, content);
   chartBars("dpAvgPerDayChart", rows.map(r=>({label:`${r.employee} (${fmtNum(r.dates.size)} روز)`, value:r.dates.size ? Number((r.total/r.dates.size).toFixed(1)) : 0})).sort((a,b)=>b.value-a.value), {formatter:v=>adF1(v)+" کار در روز", color:"#1e3a5f"});
 
   if(isManager) document.getElementById("dpReportEmpSelect").onchange = (e)=>{ dpReportSelectedEmployee = e.target.value; renderDpReport(content); };
