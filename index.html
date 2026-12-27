@@ -1622,7 +1622,7 @@ function chartLine(containerId, labels, series, opts={}){
   if(!labels || labels.length===0 || !series || series.length===0){ el.innerHTML = `<div class="empty-state" style="padding:20px;">داده‌ای برای نمایش نیست.</div>`; return; }
   const W = Math.max(el.clientWidth || 600, 300), H = opts.height || 260;
   const _rot = labels.some(l=>String(l).length>6);
-  const padL = 56, padR = 16, padT = 16, padB = _rot ? 58 : 30;
+  const padL = opts.yFmt ? 76 : 56, padR = 16, padT = 16, padB = _rot ? 58 : 30;
   const plotW = W - padL - padR, plotH = H - padT - padB;
   const allVals = series.flatMap(s=>s.values);
   const maxV = Math.max(1, ...allVals);
@@ -1635,7 +1635,7 @@ function chartLine(containerId, labels, series, opts={}){
   for(let g=0; g<=4; g++){
     const v = maxV/4*g; const y = yPos(v);
     svg += `<line x1="${padL}" y1="${y}" x2="${W-padR}" y2="${y}" stroke="#dbe4ee" stroke-width="1"/>`;
-    svg += `<text x="${padL-8}" y="${y+4}" font-size="10" fill="#5c6b7a" text-anchor="end">${Math.round(v).toLocaleString("fa-IR")}</text>`;
+    svg += `<text x="${padL-8}" y="${y+4}" font-size="10" fill="#5c6b7a" text-anchor="end">${(opts.yFmt||(q=>Math.round(q).toLocaleString("fa-IR")))(v)}</text>`;
   }
   const _maxLab = Math.max(2, Math.floor(plotW/(_rot ? 30 : 56))), _step = Math.max(1, Math.ceil(n/_maxLab));
   labels.forEach((lab,i)=>{
@@ -1647,7 +1647,15 @@ function chartLine(containerId, labels, series, opts={}){
     const color = fixedColorFor(s.name) || s.color || CHART_PALETTE[si % CHART_PALETTE.length];
     const pts = s.values.map((v,i)=>`${xPos(i)},${yPos(v)}`).join(" ");
     svg += `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="${s.dash?3:2.5}"${s.dash?` stroke-dasharray="8 5"`:""}/>`;
-    if(!s.dash) s.values.forEach((v,i)=> svg += `<circle cx="${xPos(i)}" cy="${yPos(v)}" r="3" fill="${color}"/>`);
+    if(!s.dash) s.values.forEach((v,i)=>{
+      let pc = color, badge = "";
+      if(opts.growth && i>0 && s.values[i-1]>0 && v>0){
+        const g = (v-s.values[i-1])/s.values[i-1]*100, up = g>=0, good = opts.bad ? !up : up;
+        pc = good ? "#2e7d5b" : "#c0392b";
+        badge = `<text x="${xPos(i)}" y="${up ? yPos(v)-9 : yPos(v)+17}" font-size="9.5" font-weight="800" fill="${pc}" text-anchor="middle">${up?"▲":"▼"}${Math.abs(Math.round(g)).toLocaleString("fa-IR")}٪</text>`;
+      }
+      svg += `<circle cx="${xPos(i)}" cy="${yPos(v)}" r="${opts.growth?4.5:3}" fill="${pc}" stroke="${color}" stroke-width="1.5"/>${badge}`;
+    });
   });
   svg += `</svg>`;
   if(series.length>1){
@@ -3092,6 +3100,7 @@ const GI_TREND_METRICS = [...GI_METRICS, {key:"inactPct", label:"درصد غیر
 const GI_BAD_UP = ["inact","inactPct"]; // for these, going up is bad
 let giViewTab = "overview", giRegViewTab = "overview";
 let giTrend = {gi:{metric:"tx", sel:new Set()}, reg:{metric:"tx", sel:new Set()}};
+let giCmp = {gi:{domain:"", a:new Set(), b:new Set()}, reg:{domain:"", a:new Set(), b:new Set()}};
 
 function giTrendSeries(by, name, metricKey, scopeRecs){
   const def = GI_TREND_METRICS.find(m=>m.key===metricKey);
@@ -3119,27 +3128,44 @@ function chartColumns(containerId, labels, series, opts={}){
   const el = document.getElementById(containerId);
   if(!el) return;
   if(!labels.length || !series.length){ el.innerHTML = `<div class="empty-state" style="padding:20px;">داده‌ای برای نمایش نیست.</div>`; return; }
+  const vertical = opts.vertical !== false;
   const W = Math.max(el.clientWidth||600, 320), H = opts.height||260;
-  const padL = 10, padR = 10, padT = 26, padB = 40;
+  const padL = 10, padR = 10, padT = vertical ? (opts.growth ? 96 : 66) : 26, padB = labels.some(l=>String(l).length>7) ? 52 : 40;
   const plotW = W-padL-padR, plotH = H-padT-padB;
   const nS = series.length, gW = plotW/labels.length;
-  const bW = Math.max(8, Math.min(40, gW*0.78/nS));
+  const bW = Math.max(10, Math.min(40, gW*0.78/nS));
   const maxV = Math.max(1, ...series.flatMap(s=>s.values));
   const fmt = opts.fmt || (v=>Math.round(v).toLocaleString("fa-IR"));
   let svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:${H}px;" xmlns="http://www.w3.org/2000/svg">`;
   for(let g=0; g<=3; g++){ const y = padT+plotH-plotH*g/3; svg += `<line x1="${padL}" y1="${y}" x2="${W-padR}" y2="${y}" stroke="#e6edf4" stroke-width="1"/>`; }
+  const rotX = padB>40;
   labels.forEach((lab,gi)=>{
     const gx = padL + gi*gW + gW/2 - (nS*bW + (nS-1)*3)/2;
     series.forEach((s,si)=>{
       const v = s.values[gi]||0, h = Math.max(v>0?2:0, v/maxV*plotH), x = gx + si*(bW+3), y = padT+plotH-h;
       const col = fixedColorFor(s.name) || s.color || CHART_PALETTE[si%CHART_PALETTE.length];
       svg += `<rect x="${x}" y="${y}" width="${bW}" height="${h}" rx="4" fill="${col}"/>`;
-      svg += `<text x="${x+bW/2}" y="${y-5}" font-size="10" font-weight="700" fill="#33475b" text-anchor="middle">${fmt(v)}</text>`;
+      // growth vs previous point
+      let gTxt = "", gCol = "#5c6b7a";
+      const pv = gi>0 ? (s.values[gi-1]||0) : 0;
+      if(opts.growth && gi>0 && pv>0 && v>0){
+        const g = (v-pv)/pv*100, up = g>=0, good = opts.bad ? !up : up;
+        gCol = good ? "#2e7d5b" : "#c0392b";
+        gTxt = (up?"▲ ":"▼ ")+Math.abs(Math.round(g)).toLocaleString("fa-IR")+"٪";
+      }
+      const tx = x+bW/2+3.5;
+      if(vertical){
+        svg += `<text x="${tx}" y="${y-5}" font-size="10" font-weight="700" fill="#33475b" text-anchor="start" transform="rotate(-90 ${tx} ${y-5})">${fmt(v)}${gTxt?`<tspan fill="${gCol}" dx="6">${gTxt}</tspan>`:""}</text>`;
+      }else{
+        svg += `<text x="${x+bW/2}" y="${y-5}" font-size="10" font-weight="700" fill="#33475b" text-anchor="middle">${fmt(v)}</text>`;
+      }
     });
-    svg += `<text x="${padL+gi*gW+gW/2}" y="${H-12}" font-size="11" fill="#5c6b7a" text-anchor="middle">${lab}</text>`;
+    const lx = padL+gi*gW+gW/2, ly = H-(rotX?30:14);
+    svg += rotX ? `<text x="${lx}" y="${ly}" font-size="11" fill="#5c6b7a" text-anchor="end" transform="rotate(-35 ${lx} ${ly})">${lab}</text>` : `<text x="${lx}" y="${H-12}" font-size="11" fill="#5c6b7a" text-anchor="middle">${lab}</text>`;
   });
   svg += `</svg>`;
   if(series.length>1) svg += `<div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:4px;">${series.map((s,si)=>`<span style="font-size:12px;display:flex;align-items:center;gap:6px;"><span style="width:10px;height:10px;border-radius:3px;background:${fixedColorFor(s.name)||s.color||CHART_PALETTE[si%CHART_PALETTE.length]};display:inline-block;"></span>${s.name}</span>`).join("")}</div>`;
+  if(opts.growth) svg += `<div style="font-size:11px;color:var(--muted);margin-top:4px;">▲ سبز = رشد مثبت · ▼ قرمز = افت، نسبت به نقطه‌ی قبلی${opts.bad?" (برای این شاخص افزایش بد است و قرمز می‌شود)":""}</div>`;
   el.innerHTML = svg;
 }
 
@@ -3170,7 +3196,7 @@ function giRenderTrend(containerId, uid, by, names, scopeRecs, entityLabel){
       <div style="font-size:12px;font-weight:700;color:var(--muted);margin-bottom:6px;">${entityLabel} (با کلیک روی هر مورد، روندش نمایش داده می‌شود)</div><div id="${uid}_tEnt" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
     </div>
     <div id="${uid}_tCompare"></div>
-    <div class="grid-2" style="grid-template-columns:1fr 1fr;">
+    <div>
       <div class="section-card"><h3>نمودار ستونی — ${mdef.label}</h3><div id="${uid}_tCols"></div></div>
       <div class="section-card"><h3>نمودار روند و خط هدف — ${mdef.label}</h3><div id="${uid}_tChart"></div></div>
     </div>
@@ -3189,35 +3215,56 @@ function giRenderTrend(containerId, uid, by, names, scopeRecs, entityLabel){
   const labelOf = k => { const p = data.flatMap(d=>d.pts).find(x=>x.key===k); return p ? (p.short || p.label) : k; };
   const valuesFor = d => keys.map(k=>{ const p=d.pts.find(x=>x.key===k); return p ? Math.round(p.value) : 0; });
 
-  // ---- before / after cards ----
-  const cmpHtml = data.map(d=>{
+  // ---- before / after comparison: any month(s) / year(s) against any other month(s) / year(s) ----
+  const domain = isProc ? "p" : "m";
+  const cmp = giCmp[uid];
+  if(cmp.domain!==domain){ cmp.domain = domain; cmp.a = new Set(); cmp.b = new Set(); }
+  [cmp.a, cmp.b].forEach(set=>Array.from(set).forEach(k=>{ if(!keys.includes(k)) set.delete(k); }));
+  if(!cmp.a.size && !cmp.b.size && keys.length){ cmp.b.add(keys[keys.length-1]); if(keys.length>1) cmp.a.add(keys[keys.length-2]); }
+  const years = Array.from(new Set(keys.map(k=>k.split("-")[0])));
+  const shortOf = k => labelOf(k);
+  const groupPills = (setName, title)=>`<div style="margin-bottom:10px;"><div style="font-size:12px;font-weight:800;color:var(--navy);margin-bottom:6px;">${title}</div>
+    <div id="${uid}_cmp_${setName}" style="display:flex;flex-wrap:wrap;gap:6px;"></div></div>`;
+  const grpAvg = (d, set)=>{ const v = d.pts.filter(p=>set.has(p.key)).map(p=>p.value); return v.length ? v.reduce((a,x)=>a+x,0)/v.length : null; };
+  const setLabel = set => { const ks = keys.filter(k=>set.has(k)); if(!ks.length) return "—"; return ks.length===1 ? (data.flatMap(d=>d.pts).find(p=>p.key===ks[0])||{}).label || ks[0] : `${ks.length} ${isProc?"دوره":"ماه"} (میانگین)`; };
+  const cmpCards = data.map(d=>{
     const col = fixedColorFor(d.n) || "#1e3a5f";
-    if(d.pts.length<2) return `<div style="border:1px solid var(--border);border-radius:14px;padding:14px;background:#fff;"><div style="font-weight:800;color:${col};">${d.n}</div><div style="font-size:12px;color:var(--muted);margin-top:8px;">${d.pts.length ? "فقط یک "+(isProc?"دوره":"ماه")+" داده دارد؛ برای مقایسه حداقل دو مورد لازم است." : "داده‌ای ثبت نشده است."}</div></div>`;
-    const last = d.pts[d.pts.length-1], prev = d.pts[d.pts.length-2], first = d.pts[0];
-    const dv = Math.round(last.value)-Math.round(prev.value), pc = prev.value ? dv/prev.value*100 : 0;
+    const A = grpAvg(d, cmp.a), B = grpAvg(d, cmp.b);
+    const head = `<div style="background:${col};color:#fff;padding:10px 16px;font-weight:800;display:flex;justify-content:space-between;"><span>${d.n}</span><span style="font-size:11.5px;opacity:.9;">${mdef.label}</span></div>`;
+    if(A===null || B===null) return `<div style="border:1px solid var(--border);border-radius:14px;overflow:hidden;background:#fff;">${head}<div style="padding:16px;font-size:12.5px;color:var(--muted);">${d.n} در ${A===null?"گروه «قبل»":"گروه «بعد»"} داده‌ای ندارد؛ ${isProc?"دوره":"ماه"} دیگری انتخاب کنید.</div></div>`;
+    const dv = Math.round(B)-Math.round(A), pc = A ? dv/A*100 : 0;
     const up = dv>0, flat = dv===0, good = bad ? !up : up;
     const tone = flat ? "#5c6b7a" : good ? "#2e7d5b" : "#c0392b";
-    const mx = Math.max(prev.value, last.value, 1);
-    const hh = v => Math.max(6, v/mx*90);
-    const overall = Math.round(last.value)-Math.round(first.value);
-    return `<div style="border:1px solid var(--border);border-radius:14px;overflow:hidden;background:#fff;box-shadow:0 4px 14px rgba(30,58,95,.07);">
-      <div style="background:${col};color:#fff;padding:10px 16px;font-weight:800;display:flex;justify-content:space-between;"><span>${d.n}</span><span style="font-size:11.5px;opacity:.9;">${mdef.label}</span></div>
-      <div style="display:flex;align-items:flex-end;justify-content:center;gap:26px;padding:16px 14px 6px;height:150px;">
-        <div style="text-align:center;"><div style="font-size:12px;font-weight:800;color:#33475b;margin-bottom:4px;">${fv(prev.value)}</div><div style="width:52px;height:${hh(prev.value)}px;background:#b8c4d2;border-radius:8px 8px 0 0;margin:0 auto;"></div></div>
+    const mx = Math.max(A, B, 1), hh = v => Math.max(6, v/mx*90);
+    const fvc = v => (["amt","ap","at"].includes(st.metric)) ? giCompact(v) : fv(v);
+    return `<div style="border:1px solid var(--border);border-radius:14px;overflow:hidden;background:#fff;box-shadow:0 4px 14px rgba(30,58,95,.07);">${head}
+      <div style="display:flex;align-items:flex-end;justify-content:center;gap:22px;padding:16px 10px 6px;height:150px;">
+        <div style="text-align:center;"><div style="font-size:11.5px;font-weight:800;color:#33475b;margin-bottom:4px;">${fvc(A)}</div><div style="width:50px;height:${hh(A)}px;background:#b8c4d2;border-radius:8px 8px 0 0;margin:0 auto;"></div></div>
         <div style="font-size:26px;color:${tone};align-self:center;font-weight:800;">${flat?"＝":up?"▲":"▼"}</div>
-        <div style="text-align:center;"><div style="font-size:12px;font-weight:800;color:#33475b;margin-bottom:4px;">${fv(last.value)}</div><div style="width:52px;height:${hh(last.value)}px;background:${col};border-radius:8px 8px 0 0;margin:0 auto;"></div></div>
+        <div style="text-align:center;"><div style="font-size:11.5px;font-weight:800;color:#33475b;margin-bottom:4px;">${fvc(B)}</div><div style="width:50px;height:${hh(B)}px;background:${col};border-radius:8px 8px 0 0;margin:0 auto;"></div></div>
       </div>
-      <div style="display:flex;justify-content:center;gap:26px;font-size:11.5px;color:var(--muted);"><span>${prev.short||prev.label}</span><span style="width:26px;"></span><span>${last.short||last.label}</span></div>
+      <div style="display:flex;justify-content:center;gap:22px;font-size:11px;color:var(--muted);text-align:center;"><span style="max-width:90px;">${setLabel(cmp.a)}</span><span style="width:26px;"></span><span style="max-width:90px;">${setLabel(cmp.b)}</span></div>
       <div style="padding:10px 14px 14px;text-align:center;">
-        <div style="display:inline-block;background:${tone}1a;color:${tone};font-weight:800;border-radius:20px;padding:5px 14px;font-size:13px;">${flat?"ثابت نسبت به قبل":`${up?"صعودی":"نزولی"} ${dv>0?"+":""}${giF0(dv)}${unit} (${pc>0?"+":""}${giF0(pc)}٪)`}</div>
-        <div style="font-size:11.5px;color:var(--muted);margin-top:8px;">از ${first.short||first.label} تا ${last.short||last.label}: ${overall===0?"تغییری نداشته":(overall>0?"مجموعاً صعودی ":"مجموعاً نزولی ")+(overall>0?"+":"")+giF0(overall)+unit}</div>
+        <div style="display:inline-block;background:${tone}1a;color:${tone};font-weight:800;border-radius:20px;padding:5px 14px;font-size:13px;">${flat?"بدون تغییر":`${up?"صعودی":"نزولی"} ${dv>0?"+":""}${giF0(dv)}${unit} (${pc>0?"+":""}${giF0(pc)}٪)`}</div>
       </div></div>`;
   }).join("");
-  document.getElementById(uid+"_tCompare").innerHTML = `<div class="section-card"><h3>مقایسه‌ی قبل و بعد (آخرین ${isProc?"دوره":"ماه"} نسبت به ${isProc?"دوره":"ماه"} قبل)</h3>
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;">${cmpHtml}</div></div>`;
+  document.getElementById(uid+"_tCompare").innerHTML = `<div class="section-card"><h3>مقایسه‌ی دلخواه ${isProc?"دوره‌ها":"ماه‌ها"} (قبل و بعد)</h3>
+    <p class="small-note" style="margin:0 0 10px;">هر ${isProc?"دوره":"ماه"} یا سالی را برای «قبل» و «بعد» انتخاب کنید؛ اگر چند مورد انتخاب شود میانگین آن‌ها مقایسه می‌شود. با زدن نام سال، همه‌ی ماه‌های آن سال انتخاب می‌شود.</p>
+    <div class="grid-2" style="margin-bottom:6px;">${groupPills("a","قبل (مبدأ مقایسه)")}${groupPills("b","بعد (مقصد مقایسه)")}</div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;">${cmpCards}</div></div>`;
+  ["a","b"].forEach(setName=>{
+    const set = cmp[setName], holder = document.getElementById(`${uid}_cmp_${setName}`);
+    years.forEach(y=>{
+      const yk = keys.filter(k=>k.split("-")[0]===y), all = yk.every(k=>set.has(k));
+      holder.appendChild(giPill("کل سال "+y, all, ()=>{ yk.forEach(k=> all ? set.delete(k) : set.add(k)); again(); }));
+    });
+    keys.forEach(k=> holder.appendChild(giPill(shortOf(k)+(years.length>1?" "+k.split("-")[0]:""), set.has(k), ()=>{ if(set.has(k)) set.delete(k); else set.add(k); again(); })));
+  });
 
   // ---- charts ----
-  chartColumns(uid+"_tCols", keys.map(labelOf), data.map(d=>({name:d.n, values:valuesFor(d)})), {height:270, fmt:v=>giF0(v)+unit});
+  const bigNums = ["amt","ap","at"].includes(st.metric);
+  const cfmt = bigNums ? giCompact : (v=>giF0(v)+unit);
+  chartColumns(uid+"_tCols", keys.map(labelOf), data.map(d=>({name:d.n, values:valuesFor(d)})), {height:300, fmt:cfmt, growth:true, bad});
   const tKey = ["dev","amt","tx","tp","ap","at","inact"].includes(st.metric) ? st.metric : null;
   const tSeries = [];
   if(tKey && !isProc) sel.forEach(n=>{
@@ -3225,7 +3272,7 @@ function giRenderTrend(containerId, uid, by, names, scopeRecs, entityLabel){
     const vals = keys.map(mk=>{ const t = giTargetFor(names2, new Set([mk]), by!=="region"); return t.has ? Math.round(t[tKey]||0) : 0; });
     if(vals.some(v=>v>0)) tSeries.push({name:"هدف "+n, values:vals, color: sel.length===1 ? "#e8590c" : (fixedColorFor(n)||"#e8590c"), dash:true});
   });
-  chartLine(uid+"_tChart", keys.map(labelOf), [...data.map(d=>({name:d.n, values:valuesFor(d)})), ...tSeries], {height:270});
+  chartLine(uid+"_tChart", keys.map(labelOf), [...data.map(d=>({name:d.n, values:valuesFor(d)})), ...tSeries], {height:300, growth:true, bad, yFmt: bigNums ? giCompact : undefined});
 
   // ---- detail tables ----
   document.getElementById(uid+"_tCards").innerHTML = data.filter(d=>d.pts.length).map(d=>{
@@ -3255,6 +3302,14 @@ function giProcessSeries(by, name, listFn){
   });
   return Object.values(map).sort((a,b)=>{ const x=giPeriodKey(a.period), y=giPeriodKey(b.period); return x[0]-y[0] || x[1]-y[1]; })
     .map(o=>({...o, left:o.total-o.success, pct:o.total ? o.success/o.total*100 : 0}));
+}
+function giCompact(v){
+  v = Math.round(Number(v)||0); const a = Math.abs(v);
+  const f = (x,u)=>{ const r = Math.abs(x)<10 ? Math.round(x*10)/10 : Math.round(x); return r.toLocaleString("fa-IR")+" "+u; };
+  if(a>=1e9) return f(v/1e9,"میلیارد");
+  if(a>=1e6) return f(v/1e6,"میلیون");
+  if(a>=1e4) return f(v/1e3,"هزار");
+  return v.toLocaleString("fa-IR");
 }
 function giTabsBar(holderId, current, setFn){
   const h = document.getElementById(holderId); h.innerHTML = "";
